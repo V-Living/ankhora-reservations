@@ -1,0 +1,563 @@
+// Tests : node test/run.js
+'use strict';
+// Les tests ne doivent JAMAIS parler aux vrais services : Render lance `npm test`
+// à chaque mise en ligne avec les vraies clés, et les réservations fictives
+// (AK1001 « Anne Test », AK1002 « Béa Ajouts ») partaient en vrais courriels.
+for (const k of Object.keys(process.env)) if (/^(KLAVIYO|SHOPIFY|AVIS_|SMTP|RESEND|SENDGRID)/.test(k)) delete process.env[k];
+process.env.NODE_ENV = 'test';
+process.env.CLE_RAPPORT_SHA256 = require('crypto').createHash('sha256').update('cle-test').digest('hex');
+const assert = require('node:assert');
+const http = require('node:http');
+const { open, settings, setSetting } = require('../src/db');
+const L = require('../src/logic');
+const shopify = require('../src/shopify');
+
+const db = open(':memory:');
+const s = settings(db);
+// Trouver le prochain jour ouvert
+let d = L.addDays(L.today(), 1);
+while (!s.jours_ouverts.includes(L.weekday(d))) d = L.addDays(d, 1);
+
+// 12 places
+for (let i = 0; i < 12; i++) assert.ok(L.reserver(db, { date: d, produit: 'ankhora-signature', nom: 'C' + i, source: 'client' }).ok);
+assert.strictEqual(L.reserver(db, { date: d, produit: 'ankhora-signature', nom: 'X', source: 'client' }).ok, false, '13e refusée');
+// Soin seul ne compte pas
+assert.ok(L.reserver(db, { date: d, produit: 'soin-seul', nom: 'Soin', source: 'equipe' }).ok);
+// Ajout manuel hors capacité
+assert.ok(L.reserver(db, { date: d, produit: 'ankhora-signature', nom: 'Bypass', source: 'equipe', horsCapacite: true }).ok);
+assert.strictEqual(L.occupation(db, d), 13);
+const enc = L.encadrement(db, 13);
+assert.deepStrictEqual([enc.accueil, enc.plancher], [2, 1]);
+assert.deepStrictEqual([L.encadrement(db, 6).accueil, L.encadrement(db, 7).accueil], [1, 2]);
+
+// Espaces de nuit
+let d2 = L.addDays(d, 1);
+while (!s.jours_ouverts.includes(L.weekday(d2))) d2 = L.addDays(d2, 1);
+assert.ok(L.reserver(db, { date: d2, produit: 'ankhora-immersion', espaceNom: 'La Vibrante', nom: 'N1', source: 'client' }).ok);
+assert.strictEqual(L.reserver(db, { date: d2, produit: 'ankhora-immersion', espaceNom: 'La Vibrante', nom: 'N2', source: 'client' }).ok, false);
+assert.ok(L.reserver(db, { date: d2, produit: 'ankhora-immersion', espaceNom: 'La Connectée', nom: 'N3', source: 'client' }).ok);
+assert.ok(L.reserver(db, { date: d2, produit: 'parcours-alta-vip', nom: 'N4', source: 'client' }).ok, 'VIP prend le dernier espace');
+assert.strictEqual(L.reserver(db, { date: d2, produit: 'parcours-alta-vip', nom: 'N5', source: 'client' }).ok, false);
+assert.strictEqual(L.journee(db, L.addDays(d2, 1)).departs.length, 3);
+
+// Ligne de commande déjà réservée
+assert.ok(L.reserver(db, { date: d2, produit: 'ankhora-decouverte', nom: 'L', ligne_id: 'gid://1', quantite: 1, source: 'client' }).ok);
+assert.strictEqual(L.reserver(db, { date: d2, produit: 'ankhora-decouverte', nom: 'L', ligne_id: 'gid://1', quantite: 1, source: 'client' }).ok, false);
+
+// Jour fermé
+let ferme = L.addDays(L.today(), 1);
+while (s.jours_ouverts.includes(L.weekday(ferme))) ferme = L.addDays(ferme, 1);
+assert.strictEqual(L.reserver(db, { date: ferme, produit: 'ankhora-signature', nom: 'F', source: 'client' }).ok, false);
+
+// Journée bloquée
+let d3 = L.addDays(d2, 1);
+while (!s.jours_ouverts.includes(L.weekday(d3))) d3 = L.addDays(d3, 1);
+L.setJour(db, d3, true, 'Formation');
+assert.strictEqual(L.reserver(db, { date: d3, produit: 'ankhora-signature', nom: 'B', source: 'client' }).ok, false);
+assert.ok(L.reserver(db, { date: d3, produit: 'ankhora-signature', nom: 'B', source: 'equipe', horsCapacite: true }).ok);
+assert.strictEqual(L.calendrier(db, 'ankhora-signature').find((c) => c.date === d3).ok, false);
+assert.ok(!s.jours_ouverts.includes(4), 'fermé le jeudi');
+
+// Import sans doublons
+const imp = { produits: [{ handle: 'ancien-ae', nom: 'A&E (ALTA)', compte_place: 1, nuit: 0 }],
+  reservations: [{ cle: 'x1', date: '2026-12-22', produit: 'ancien-ae', nom: 'Ancienne' }, { cle: 'x2', date: '2026-12-22', produit: 'nuit-seule', nom: 'Nuit', espace: 'La Vibrante' }],
+  jours: [{ date: '2026-12-03', note: 'fermer', bloque: 1 }, { date: '2026-12-03', note: 'marché', bloque: 0 }] };
+assert.deepStrictEqual(L.importer(db, imp), { ajoutees: 2, deja: 0, erreurs: [] });
+assert.deepStrictEqual(L.importer(db, imp).deja, 2);
+assert.strictEqual(L.jour(db, '2026-12-03').bloque, 1);
+assert.strictEqual(L.jour(db, '2026-12-03').note, 'fermer · marché');
+
+// Modifier
+const idM = L.reserver(db, { date: d2, produit: 'nuit-seule', nom: 'Mod', source: 'equipe', horsCapacite: true }).id;
+assert.ok(L.modifier(db, idM, { produit: 'ankhora-exploration', etat: 'Calme & Régulation' }, true).ok);
+const rm = db.prepare('SELECT * FROM reservations WHERE id = ?').get(idM);
+assert.strictEqual(rm.produit, 'ankhora-exploration'); assert.strictEqual(rm.etat, 'Calme & Régulation');
+
+// Repas
+const R = require('../src/repas'); R.init(db);
+const idR = L.reserver(db, { date: d2, produit: 'ankhora-signature', nom: 'Repas', source: 'equipe', horsCapacite: true }).id;
+R.remplacer(db, idR, R.depuisFormulaire({ repas_diner_0: 'Poké saumon', repas_diner_0_q: '2', repas_souper_0: 'Tofu bourguignon', repas_dejeuner_0: 'Petit-déjeuner' }));
+const rc = R.recap(db, d2, L.addDays(d2, 1));
+assert.strictEqual(rc[d2].diner['Poké saumon'].total, 2);
+assert.strictEqual(rc[d2].souper['Tofu bourguignon'].total, 1);
+assert.strictEqual(rc[L.addDays(d2, 1)].dejeuner['Petit-déjeuner'].total, 1, 'déjeuner le lendemain');
+assert.strictEqual(R.commandesPoke(db, L.today()).length, 2);
+assert.ok(L.importer(db, { reservations: [{ cle: 'x1', repas: [{ moment: 'diner', choix: 'Poké tofu' }] }] }).deja === 1);
+
+// Réglage modifiable
+setSetting(db, 'places_par_jour', 14);
+assert.ok(L.reserver(db, { date: d, produit: 'ankhora-signature', nom: 'Après réglage', source: 'client' }).ok);
+
+assert.strictEqual(shopify.normaliserNumero(' #ak1001 '), 'AK1001');
+assert.strictEqual(shopify.normaliserNumero('drop table'), null);
+
+// Parcours web complet avec une commande simulée
+(async () => {
+  process.env.SHOPIFY_SHOP = 'x'; process.env.SHOPIFY_ADMIN_TOKEN = 'x'; process.env.STAFF_PASSWORD = 'secret';
+  shopify.trouverCommande = async (n, c) => (n === 'AK1001' && c === 'a@b.c' ? {
+    name: 'AK1001', email: 'a@b.c', nom: 'Anne Test', telephone: '',
+    lignes: [{ id: 'gid://L9', handle: 'ankhora-immersion', titre: 'Parcours Immersion', variante: 'Calme & Régulation / L’Expansive', quantite: 1 }],
+  } : null);
+  delete require.cache[require.resolve('../src/server')];
+  const { createApp } = require('../src/server');
+  const db2 = open(':memory:');
+  const srv = http.createServer(createApp(db2)).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const post = (p, data, h = {}) => fetch(base + p, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...h }, body: new URLSearchParams(data) });
+
+  let r = await post('/reserver', { commande: 'AK1001', courriel: 'nope@x.y' });
+  assert.strictEqual(r.status, 404);
+  r = await post('/reserver', { commande: 'AK1001', courriel: 'a@b.c' });
+  assert.strictEqual(r.status, 303);
+  const loc = r.headers.get('location');
+  const t = new URL(loc, base).searchParams.get('t');
+  let html = await (await fetch(base + loc)).text();
+  assert.ok(html.includes('Choisir ma date'));
+  html = await (await fetch(`${base}/reserver/date?t=${t}&l=0`)).text();
+  const m = html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/);
+  assert.ok(m, 'au moins une date libre');
+  r = await post('/reserver/confirmer', { t, l: '0', date: m[1] });
+  html = await r.text();
+  assert.ok(html.includes('Votre repas'), 'Immersion : choix du repas');
+  r = await post('/reserver/confirmer', { t, l: '0', date: m[1], repas_ok: '1', repas_diner_0: 'Inventé' });
+  assert.strictEqual(r.status, 400, 'choix hors menu refusé');
+  r = await post('/reserver/confirmer', { t, l: '0', date: m[1], repas_ok: '1', repas_diner_0: 'Poké tofu', repas_souper_0: 'Tofu bourguignon' });
+  html = await r.text();
+  assert.strictEqual(r.status, 200);
+  assert.ok(html.includes('C’est réservé'));
+  const rp = db2.prepare('SELECT moment, choix, date FROM repas ORDER BY moment').all();
+  assert.deepStrictEqual(rp.map((x) => x.moment + ':' + x.choix), ['dejeuner:Petit-déjeuner', 'diner:Poké tofu', 'souper:Tofu bourguignon']);
+  const row = db2.prepare('SELECT r.*, e.nom espace FROM reservations r JOIN espaces e ON e.id = r.espace_id').get();
+  assert.strictEqual(row.espace, 'L’Expansive');
+  assert.strictEqual(row.etat, 'Calme & Régulation');
+  r = await post('/reserver/confirmer', { t, l: '0', date: m[1] });
+  assert.strictEqual(r.status, 303, 'plus rien à réserver');
+
+  // Commande avec ajouts : Signature + nuit L'Expansive + crânio 45
+  shopify.trouverCommande = async () => ({ name: 'AK1002', email: 'b@b.c', nom: 'Béa Ajouts', telephone: '', lignes: [
+    { id: 'gid://P', handle: 'ankhora-signature', titre: 'Parcours Signature', variante: 'Clarté mentale', quantite: 1 },
+    { id: 'gid://N', handle: 'ankhora-nuit', titre: 'Nuit à Ankhora', variante: 'La Vibrante', quantite: 1 },
+    { id: 'gid://S', handle: 'ankhora-soin', titre: 'Soin', variante: 'Crânio-sensoriel / 45 min', quantite: 1 }] });
+  r = await post('/reserver', { commande: 'AK1002', courriel: 'b@b.c' });
+  const t2 = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await fetch(`${base}/reserver/commande?t=${t2}`)).text();
+  assert.ok(html.includes('Crânio-sensoriel · 45 min') && html.includes('La Vibrante'), 'ajouts affichés');
+  assert.strictEqual((html.match(/Choisir ma date/g) || []).length, 1, 'un seul parcours à réserver');
+  r = await post('/reserver/confirmer', { t: t2, l: '0', date: m[1], repas_ok: '1', repas_diner_0: 'Poké saumon' });
+  assert.strictEqual(r.status, 200);
+  const rb = db2.prepare("SELECT r.id, e.nom espace FROM reservations r LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.commande = 'AK1002'").get();
+  assert.strictEqual(rb.espace, 'La Vibrante');
+  const so = db2.prepare('SELECT * FROM soins WHERE reservation_id = ?').get(rb.id);
+  assert.strictEqual(so.type + so.duree, 'Crânio-sensoriel45');
+
+  // Lien signé du courriel
+  const crypto2 = require('node:crypto');
+  const { settings: st } = require('../src/db');
+  shopify.trouverCommande = async (n, c, sans) => (sans && n === 'AK1003' ? { name: 'AK1003', email: 'x@y.z', nom: 'Lien Direct', telephone: '', lignes: [{ id: 'gid://D', handle: 'ankhora-decouverte', titre: 'Parcours Découverte', variante: 'Clarté mentale', quantite: 1 }] } : null);
+  await fetch(base + '/reserver');
+  r = await fetch(`${base}/r?c=AK1003&s=${'0'.repeat(64)}`, { redirect: 'manual' });
+  assert.ok((await r.text()).includes('plus valide'), 'mauvaise signature refusée');
+  // la clé est créée à la première visite des réglages ou du lien
+  const cle = st(db2).cle_lien || (await (await fetch(base + '/equipe/reglages', { headers: { cookie: '' } })).text(), st(db2).cle_lien);
+  const sig = crypto2.createHmac('sha256', st(db2).cle_lien).update('AK1003').digest('hex');
+  r = await fetch(`${base}/r?c=AK1003&s=${sig}`, { redirect: 'manual' });
+  assert.strictEqual(r.status, 303, 'lien signé accepté');
+  const stat = 'https://ankhora.care/94617370794/orders/abc123def/authenticate?key=zz99';
+  shopify.trouverCommande = async (n, c, sans) => (sans && n === 'AK1003' ? { name: 'AK1003', email: 'x@y.z', nom: 'Lien Direct', telephone: '', statusPageUrl: stat, lignes: [{ id: 'gid://D', handle: 'ankhora-decouverte', titre: 'Parcours Découverte', variante: 'Clarté mentale', quantite: 1 }] } : null);
+  r = await fetch(`${base}/r?c=AK1003&u=${encodeURIComponent(stat.replace('zz99', 'bad1'))}`, { redirect: 'manual' });
+  assert.ok((await r.text()).includes('retrouver'), 'mauvaise clé de commande refusée');
+  r = await fetch(`${base}/r?c=AK1003&u=${encodeURIComponent(stat)}`, { redirect: 'manual' });
+  assert.strictEqual(r.status, 303, 'lien avec la page de commande accepté');
+  html = await (await fetch(base + r.headers.get('location'))).text();
+  assert.ok(html.includes('Bonjour Lien') && html.includes('Choisir ma date'));
+
+  // Équipe
+  html = await (await fetch(base + '/equipe')).text();
+  assert.ok(html.includes('Mot de passe'));
+  r = await post('/equipe/connexion', { motdepasse: 'mauvais' });
+  assert.strictEqual(r.status, 401);
+  r = await post('/equipe/connexion', { motdepasse: 'secret' });
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  let nv = await (await fetch(base + '/equipe/nouveautes?depuis=1', { headers: { cookie } })).json();
+  assert.ok(nv.max >= 2 && nv.nouvelles.length >= 1 && nv.nouvelles[0].commande, 'nouveautés');
+  assert.ok(nv.nouvelles.some((n) => n.soins.includes('Crânio') && n.repas.includes('Dîner')), 'détails complets');
+  r = await fetch(base + '/equipe/apercu', { headers: { cookie }, redirect: 'manual' });
+  const ta = new URL(r.headers.get('location'), base).searchParams.get('t');
+  const avant = db2.prepare('SELECT COUNT(*) n FROM reservations').get().n;
+  r = await post('/reserver/confirmer', { t: ta, l: '0', date: m[1], repas_ok: '1', repas_diner_0: 'Poké saumon' });
+  assert.ok((await r.text()).includes('Aperçu'));
+  assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM reservations').get().n, avant, 'aperçu sans enregistrement');
+  html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Anne Test') && html.includes('L’Expansive'));
+  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Walk-in', personnes: '2' }, { cookie });
+  assert.strictEqual(r.status, 303);
+  const rid = db2.prepare("SELECT id FROM reservations WHERE nom = 'Walk-in'").get().id;
+  html = await (await fetch(`${base}/equipe/modifier?id=${rid}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Modifier la réservation'));
+  r = await post('/equipe/modifier', { id: String(rid), date: m[1], produit: 'ankhora-exploration', nom: 'Walk-in modifié', personnes: '2', hors: '1', repas_diner_0: 'Poké saumon', repas_diner_0_q: '2' }, { cookie });
+  html = await (await fetch(`${base}/equipe/cuisine?du=${m[1]}&au=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('3 × Poké saumon'), 'cuisine');
+  html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Repas du jour'));
+  assert.strictEqual(r.status, 303);
+  assert.strictEqual(db2.prepare('SELECT nom FROM reservations WHERE id = ?').get(rid).nom, 'Walk-in modifié');
+  // Soins : thérapeute, ajout, assignation
+  r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', th_nouveau: 'Julie', th_jn_3: '1', th_jn_5: '1', th_maxn: '3' }, { cookie });
+  const julie = db2.prepare("SELECT id FROM therapeutes WHERE nom = 'Julie'").get().id;
+  {
+    // Équipe ajoutée d'office, sans disponibilités ; jours entiers convertis en AM + PM
+    const noms = db2.prepare('SELECT nom FROM therapeutes').all().map((t) => t.nom);
+    for (const n of ['Nicole', 'Joelle McGuire', 'Mélanie Guay', 'Karine Labrecque', 'Sylvie Roy']) assert.ok(noms.includes(n), 'thérapeute ' + n);
+    const S2 = require('../src/soins');
+    const j = S2.therapeutes(db2).find((t) => t.nom === 'Julie');
+    assert.deepStrictEqual(j.creneaux, ['3am', '3pm', '5am', '5pm']);
+    const nic = S2.therapeutes(db2).find((t) => t.nom === 'Nicole');
+    assert.deepStrictEqual(nic.creneaux, []);
+    html = await (await fetch(`${base}/equipe/reglages`, { headers: { cookie } })).text();
+    assert.ok(html.includes(`name="th_c${nic.id}_2_am"`), 'cases AM/PM');
+    // Nicole : mardi PM seulement
+    r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', [`th_nom${nic.id}`]: 'Nicole', [`th_c${nic.id}_2_pm`]: '1', [`th_max${nic.id}`]: '3', [`th_actif${nic.id}`]: '1',
+      [`th_nom${j.id}`]: 'Julie', [`th_c${j.id}_3_am`]: '1', [`th_c${j.id}_3_pm`]: '1', [`th_c${j.id}_5_am`]: '1', [`th_max${j.id}`]: '3', [`th_actif${j.id}`]: '1' }, { cookie });
+    const n2 = S2.therapeutes(db2).find((t) => t.nom === 'Nicole');
+    assert.deepStrictEqual(n2.creneaux, ['2pm']); assert.deepStrictEqual(n2.jours, [2]);
+    let mardi = L.today(); while (L.weekday(mardi) !== 2) mardi = L.addDays(mardi, 1);
+    const dp = S2.dispo(db2, mardi).find((t) => t.nom === 'Nicole');
+    assert.strictEqual(dp.moment, 'PM');
+    let ven = L.today(); while (L.weekday(ven) !== 5) ven = L.addDays(ven, 1);
+    assert.strictEqual(S2.dispo(db2, ven).find((t) => t.nom === 'Julie').moment, 'AM');
+    // Sur appel + fins de semaine 1 sur 3 (Sylvie : dimanche, à compter d'un dimanche donné)
+    const syl = S2.therapeutes(db2).find((t) => t.nom === 'Sylvie Roy');
+    let dim = L.addDays(L.today(), 1); while (L.weekday(dim) !== 0) dim = L.addDays(dim, 1);
+    r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', [`th_nom${syl.id}`]: 'Sylvie Roy', [`th_c${syl.id}_0_am`]: '1', [`th_c${syl.id}_0_pm`]: '1', [`th_c${syl.id}_2_am`]: 'a',
+      [`th_freq${syl.id}`]: '3', [`th_fdeb${syl.id}`]: dim, [`th_max${syl.id}`]: '4', [`th_actif${syl.id}`]: '1' }, { cookie });
+    const sy = S2.therapeutes(db2).find((t) => t.nom === 'Sylvie Roy');
+    assert.deepStrictEqual(sy.creneaux, ['0am', '0pm']); assert.deepStrictEqual(sy.appel, ['2am']); assert.strictEqual(sy.rythme[0].freq, 3);
+    const present = (d) => !!S2.dispo(db2, d).find((t) => t.nom === 'Sylvie Roy');
+    assert.ok(present(dim)); assert.ok(!present(L.addDays(dim, 7))); assert.ok(!present(L.addDays(dim, 14))); assert.ok(present(L.addDays(dim, 21)));
+    let mar = L.addDays(L.today(), 1); while (L.weekday(mar) !== 2) mar = L.addDays(mar, 1);
+    const dpS = S2.dispo(db2, mar).find((t) => t.nom === 'Sylvie Roy');
+    assert.strictEqual(dpS.moment, 'AM sur appel'); assert.ok(dpS.surAppel);
+    html = await (await fetch(`${base}/equipe/reglages`, { headers: { cookie } })).text();
+    assert.ok(html.includes(`name="th_c${syl.id}_2_am"`) && html.includes('>Appel<') && html.includes('1 sur 3'));
+    // Samedis 1 sur 2 et dimanches 1 sur 3, chacun avec sa date
+    let sam = L.addDays(L.today(), 1); while (L.weekday(sam) !== 6) sam = L.addDays(sam, 1);
+    const dim2 = L.addDays(sam, 8);
+    r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', [`th_nom${syl.id}`]: 'Sylvie Roy', [`th_c${syl.id}_0_am`]: '1', [`th_c${syl.id}_6_pm`]: '1',
+      [`th_r${syl.id}_6_freq`]: '2', [`th_r${syl.id}_6_deb`]: sam, [`th_r${syl.id}_0_freq`]: '3', [`th_r${syl.id}_0_deb`]: dim2, [`th_max${syl.id}`]: '4', [`th_actif${syl.id}`]: '1' }, { cookie });
+    assert.ok(present(sam) && !present(L.addDays(sam, 7)) && present(L.addDays(sam, 14)), 'samedi 1 sur 2');
+    assert.ok(!present(L.addDays(sam, 1)), 'pas le dimanche de la même fin de semaine');
+    assert.ok(present(dim2) && !present(L.addDays(dim2, 7)) && !present(L.addDays(dim2, 14)) && present(L.addDays(dim2, 21)), 'dimanche 1 sur 3');
+    html = await (await fetch(`${base}/equipe/reglages`, { headers: { cookie } })).text();
+    assert.ok(html.includes(`name="th_r${syl.id}_6_freq"`) && html.includes('Samedis') && html.includes('Dimanches'));
+    // plusieurs nouvelles thérapeutes et espaces d'un coup
+    assert.ok(html.includes('+ Ajouter une thérapeute') && html.includes('+ Ajouter un espace'));
+    assert.ok(html.includes('i.name.replace(/_\\d+'), 'regex du bouton +');
+    r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', th_nouveau_0: 'Test Un', thn_0_1am: '1', th_maxn_0: '2', th_nouveau_1: 'Test Deux', thn_1_4pm: '1', th_maxn_1: '3', esp_nouveau_0: 'Espace A', esp_nouveau_1: 'Espace B' }, { cookie });
+    const t1 = S2.therapeutes(db2).find((t) => t.nom === 'Test Un'), t2 = S2.therapeutes(db2).find((t) => t.nom === 'Test Deux');
+    assert.deepStrictEqual(t1.creneaux, ['1am']); assert.strictEqual(t2.max_par_jour, 3); assert.deepStrictEqual(t2.creneaux, ['4pm']);
+    const enoms = db2.prepare('SELECT nom FROM espaces').all().map((e) => e.nom);
+    assert.ok(enoms.includes('Espace A') && enoms.includes('Espace B'));
+    db2.prepare("DELETE FROM therapeutes WHERE nom LIKE 'Test %'").run();
+    db2.prepare("DELETE FROM espaces WHERE nom LIKE 'Espace _'").run();
+    // remettre Julie mercredi + vendredi entiers pour la suite
+    r = await post('/equipe/reglages', { places: '12', horizon: '90', depart: '11h', jour3: '1', [`th_nom${j.id}`]: 'Julie', [`th_j${j.id}_3`]: '1', [`th_j${j.id}_5`]: '1', [`th_max${j.id}`]: '3', [`th_actif${j.id}`]: '1' }, { cookie });
+  }
+  html = await (await fetch(`${base}/equipe/soins?du=${m[1]}&jours=62`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Crânio-sensoriel') && html.includes('Béa Ajouts'), 'soin acheté visible');
+  r = await post('/equipe/soins/ajouter', { date: m[1], type: 'Neurosensoriel Régulation', duree: '90', client: 'Walk-in soin', therapeute: String(julie) }, { cookie });
+  assert.strictEqual(r.status, 303);
+  const sid = db2.prepare("SELECT id FROM soins WHERE client = 'Béa Ajouts'").get().id;
+  r = await post('/equipe/soins/assigner', { id: String(sid), therapeute: String(julie) }, { cookie });
+  assert.strictEqual(db2.prepare('SELECT therapeute_id FROM soins WHERE id = ?').get(sid).therapeute_id, julie);
+  html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Soins du jour'));
+  // Ajouter un soin directement depuis la journée
+  assert.ok(html.includes('+ Ajouter un soin vendu sur place'));
+  r = await post('/equipe/soins/ajouter', { date: m[1], retour: 'journee', type: 'Crânio-sensoriel', duree: '45', client: 'Sur place Test', therapeute: String(julie), commande: '#ak1003' }, { cookie });
+  assert.strictEqual(r.status, 303); assert.ok(r.headers.get('location').startsWith(`/equipe?date=${m[1]}`));
+  assert.strictEqual(db2.prepare("SELECT therapeute_id FROM soins WHERE client = 'Sur place Test'").get().therapeute_id, julie);
+  // Tableau de gestion : 6 mois à faire défiler
+  html = await (await fetch(`${base}/equipe?date=${L.today()}`, { headers: { cookie } })).text();
+  assert.ok(html.includes(`/equipe?date=${L.addDays(L.today(), 180)}`), 'bande de 6 mois');
+  r = await post('/equipe/jour', { date: m[1], bloque: '1', note: 'Formation massage' }, { cookie });
+  assert.strictEqual(r.status, 303);
+  html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Journée bloquée') && html.includes('Formation massage'));
+  r = await post('/equipe/importer', { donnees: JSON.stringify({ reservations: [{ cle: 'z', date: m[1], produit: 'soin-seul', nom: 'Importée' }] }) }, { cookie });
+  assert.strictEqual((await r.json()).ajoutees, 1);
+  r = await post('/equipe/reglages', { places: '10', horizon: '90', depart: '11h', jour3: '1', esp_nouveau: 'La Lumineuse', p_h0: 'ankhora-decouverte', p_nom0: 'Découverte', p_place0: '1' }, { cookie });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(settings(db2).places_par_jour, 10);
+  assert.ok(L.espaces(db2).some((e) => e.nom === 'La Lumineuse'));
+  // Recherche équipe
+  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Élodie Bélanger', courriel: 'Elo.B@Exemple.ca', telephone: '(450) 555-0199', commande: 'ak1077', hors: '1' }, { cookie });
+  assert.strictEqual(r.status, 303, 'réservation équipe enregistrée');
+  shopify.chercherCommandes = async () => [
+    { name: 'AK1077', nom: 'Élodie Bélanger', email: 'elo.b@exemple.ca', telephone: '', creee: m[1] + 'T10:00:00Z', annulee: false, lignes: ['Parcours Signature'] },
+    { name: 'AK1088', nom: 'Élodie Bélanger', email: 'elo.b@exemple.ca', telephone: '', creee: m[1] + 'T10:00:00Z', annulee: false, lignes: ['Parcours Découverte · Calme'] }];
+  for (const q of ['AK1077', '#ak1077', 'elodie', 'BELANGER elodie', 'elo.b@exemple.ca', '555 0199', '4505550199']) {
+    html = await (await fetch(`${base}/equipe/recherche?q=${encodeURIComponent(q)}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Élodie Bélanger') && html.includes('AK1077'), 'recherche : ' + q);
+  }
+  assert.ok(html.includes('AK1088') && html.includes('pas encore réservée'), 'commande Shopify non réservée affichée');
+  assert.ok(html.split('pas encore réservées')[0].includes('AK1077'), 'trouvée dans les réservations');
+  assert.ok(!(html.split('pas encore réservées')[1] || '').includes('AK1077'), 'commande déjà réservée pas répétée');
+  html = await (await fetch(`${base}/equipe/recherche?q=zzzz`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Aucune réservation trouvée'));
+  html = await (await fetch(`${base}/equipe/recherche?q=elodie`)).text();
+  assert.ok(!html.includes('Bélanger'), 'recherche protégée par le mot de passe');
+  html = await (await fetch(`${base}/equipe`, { headers: { cookie } })).text();
+  assert.ok(html.includes('action="/equipe/recherche"'), 'loupe dans la barre');
+  // ---------- Base de données des achats ----------
+  const AC = require('../src/achats');
+  // Import Excel : aperçu puis confirmation
+  const XB = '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';
+  r = await post('/equipe/achats/importer', { nom: 'vieux-stock.xlsx', donnees: XB }, { cookie });
+  html = await r.text();
+  assert.ok(html.includes('Aperçu de l’import') && html.includes('Essentiel 4') && html.includes('CL2545'), 'aperçu de l’import');
+  assert.ok(!db2.prepare("SELECT 1 FROM produits WHERE handle = 'ancien-essentiel-4'").get(), 'rien de créé avant la confirmation');
+  const tok = html.match(/name="t" value="([0-9a-f]+)"/)[1];
+  const sel = (k) => ((html.split(`name="m_${k}">`)[1] || '').split('</select>')[0].match(/value="(\d+)" selected/) || [])[1] ?? '';
+  const mapF = Object.fromEntries(AC.CHAMPS.map(([k]) => ['m_' + k, sel(k)]));
+  assert.strictEqual(mapF.m_numero, '2'); assert.strictEqual(mapF.m_courriel, '3'); assert.strictEqual(mapF.m_libelle, '5'); assert.strictEqual(mapF.m_prenom, '0');
+  r = await post('/equipe/achats/importer/confirmer', { t: tok, ...mapF, echeance: '2027-01-31' }, { cookie });
+  assert.strictEqual(r.status, 303, 'import confirmé');
+  assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM achats WHERE source = 'ancien'").get().n, 3);
+  const a1 = db2.prepare("SELECT * FROM achats WHERE numero = 'CL2545'").get();
+  assert.strictEqual(a1.nom, 'Josée Côté'); assert.strictEqual(a1.produit, 'ancien-essentiel-4'); assert.strictEqual(a1.date_achat, '2026-03-14'); assert.strictEqual(a1.echeance, '2027-01-31', 'règle : anciens forfaits');
+  const a2 = db2.prepare("SELECT * FROM achats WHERE numero = 'AK0003'").get();
+  assert.strictEqual(a2.echeance, '2027-01-31', 'sans règle : date du formulaire'); assert.strictEqual(a2.produit, 'ankhora-signature'); assert.strictEqual(a2.etat, 'Calme & Régulation'); assert.strictEqual(a2.quantite, 2);
+  assert.ok(db2.prepare("SELECT 1 FROM achats WHERE numero = 'IDO-ESSENTIEL4' AND quantite = 12").get(), 'code corporatif');
+  // Réimport : pas de doublons
+  r = await post('/equipe/achats/importer', { nom: 'vieux-stock.xlsx', donnees: XB }, { cookie });
+  const tok2 = (await r.text()).match(/name="t" value="([0-9a-f]+)"/)[1];
+  await post('/equipe/achats/importer/confirmer', { t: tok2, ...mapF }, { cookie });
+  assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM achats WHERE source = 'ancien'").get().n, 3, 'pas de doublons');
+  assert.strictEqual(db2.prepare("SELECT echeance FROM achats WHERE numero = 'CL2545'").get().echeance, '2027-01-31', 'échéance gardée');
+  {
+    // Réservation faite par l'équipe avec le numéro de commande → l'achat passe à « Tout réservé »
+    db2.prepare("INSERT INTO achats (cle, source, numero, nom, libelle, produit, quantite, utilise, statut, ligne_id) VALUES ('t-88', 'ancien', 'CL8888', 'Test Huit', 'Parcours', 'ancien-essentiel', 2, 0, 'actif', 'L-88')").run();
+    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Autre nom', personnes: '1', commande: 'cl8888', hors: '1' }, { cookie });
+    assert.strictEqual(r.status, 303);
+    const apres = AC.lister(db2, { q: 'CL8888' }).rows[0];
+    assert.strictEqual(apres.reste, 1, 'réservation équipe reliée à l\'achat par le numéro');
+    // Sans numéro : relié par le nom exact
+    db2.prepare("INSERT INTO achats (cle, source, numero, nom, libelle, produit, quantite, utilise, statut, ligne_id) VALUES ('t-nc', 'ancien', 'CL9999', 'Nancy Caron', 'Parcours', 'ancien-essentiel', 1, 0, 'actif', 'L-NC')").run();
+    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'nancy caron', personnes: '1', hors: '1' }, { cookie });
+    const nc = AC.lister(db2, { q: 'CL9999' }).rows[0];
+    assert.strictEqual(nc.etape, 'reserve', 'Nancy Caron : tout réservé');
+  }
+
+  // Le client réserve avec un numéro CL et son courriel
+  r = await post('/reserver', { commande: 'cl 2545', courriel: 'Josee@Exemple.ca' });
+  assert.strictEqual(r.status, 303, 'CL + courriel');
+  const tcl = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await fetch(`${base}/reserver/commande?t=${tcl}`)).text();
+  assert.ok(html.includes('Essentiel 4') && html.includes('Choisir ma date'), 'parcours CL affiché');
+  html = await (await fetch(`${base}/reserver/date?t=${tcl}&l=0`)).text();
+  const dcl = html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/)[1];
+  r = await post('/reserver/confirmer', { t: tcl, l: '0', date: dcl, repas_ok: '1' });
+  assert.ok((await r.text()).includes('C’est réservé'), 'réservation CL');
+  let ac = AC.lister(db2, { q: 'CL2545' }).rows[0];
+  assert.strictEqual(ac.etape, 'reserve'); assert.strictEqual(ac.reservations.length, 1);
+  {
+    // Achat de 2 parcours : on choisit 1 ou 2 personnes pour la date ; une seule réservation pour le couple
+    const base0 = db2.prepare("SELECT * FROM achats WHERE numero = 'CL2545'").get();
+    db2.prepare("INSERT INTO achats (cle, source, numero, nom, courriel, libelle, produit, handle, variante, quantite, utilise, statut, ligne_id) VALUES ('t-77', 'ancien', 'CL7777', 'Duo Test', 'duo@ex.ca', ?, ?, ?, ?, 2, 0, 'actif', 'L-77')")
+      .run(base0.libelle, base0.produit, base0.handle, base0.variante);
+    r = await post('/reserver', { commande: 'CL7777', courriel: 'duo@ex.ca' }, { 'x-forwarded-for': '10.7.7.7' });
+    const t7 = new URL(r.headers.get('location'), base).searchParams.get('t');
+    html = await (await fetch(`${base}/reserver/date?t=${t7}&l=0`)).text();
+    assert.ok(html.includes('Pour combien de personnes') && html.includes('2 personnes, la même journée'), 'choix du nombre de personnes');
+    const d7 = html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/)[1];
+    r = await post('/reserver/confirmer', { t: t7, l: '0', date: d7 });
+    assert.ok((await r.text()).includes('Indiquez pour combien'), 'nombre obligatoire');
+    r = await post('/reserver/confirmer', { t: t7, l: '0', date: d7, personnes: '2' });
+    assert.ok((await r.text()).includes('2 personnes'), 'page des repas pour 2');
+    r = await post('/reserver/confirmer', { t: t7, l: '0', date: d7, personnes: '2', repas_ok: '1' });
+    assert.ok((await r.text()).includes('pour <b>2 personnes</b>'), 'réservé pour 2');
+    assert.strictEqual(db2.prepare("SELECT personnes FROM reservations WHERE commande = 'CL7777'").get().personnes, 2);
+    assert.strictEqual(AC.lister(db2, { q: 'CL7777' }).rows[0].etape, 'reserve', 'les 2 parcours sont réservés');
+  }
+  // Avec le téléphone (AK0003, sans courriel), formats différents
+  r = await post('/reserver', { commande: 'AK0003', courriel: '514.555.2222' });
+  assert.strictEqual(r.status, 303, 'AK0003 + téléphone');
+  r = await post('/reserver', { commande: 'AK0003', courriel: 'autre@x.ca' });
+  assert.strictEqual(r.status, 404, 'mauvais courriel refusé');
+  // Converti en rabais : plus réservable en ligne
+  const idAk = db2.prepare("SELECT id FROM achats WHERE numero = 'AK0003'").get().id;
+  r = await post('/equipe/achats/modifier', { id: String(idAk), statut: 'rabais', echeance: '', note: 'Rabais 125 $', retour: '/equipe/achats' }, { cookie });
+  assert.strictEqual(r.status, 303);
+  r = await post('/reserver', { commande: 'AK0003', courriel: '5145552222' });
+  html = await r.text();
+  assert.ok(html.includes('date limite') && html.includes('250,00 $') && html.includes('prix régulier'), 'rabais : montant et appel');
+  // Échu
+  assert.strictEqual(db2.prepare("SELECT echeance FROM achats WHERE numero = 'IDO-ESSENTIEL4'").get().echeance, '2026-12-31', 'IDO : 31 décembre');
+  db2.prepare("UPDATE achats SET echeance = '2020-01-01' WHERE numero = 'IDO-ESSENTIEL4'").run();
+  assert.strictEqual(AC.lister(db2, { q: 'ido essentiel4' }).rows[0].etape, 'expire', 'échu');
+
+  // Code partagé (IDO) : chacun ne voit que son achat
+  r = await post('/equipe/achats/importer', { nom: 'ido.xlsx', donnees: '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' }, { cookie });
+  html = await r.text();
+  const tokI = html.match(/name="t" value="([0-9a-f]+)"/)[1];
+  const mapI = Object.fromEntries(AC.CHAMPS.map(([k]) => ['m_' + k, sel(k)]));
+  r = await post('/equipe/achats/importer/confirmer', { t: tokI, ...mapI }, { cookie });
+  assert.strictEqual(r.status, 303);
+  const ido = db2.prepare("SELECT * FROM achats WHERE numero = 'IDO-ESSENTIEL50' ORDER BY nom").all();
+  assert.strictEqual(ido.length, 2, 'deux personnes, même code');
+  assert.ok(ido.every((x) => x.echeance === '2026-12-31' && x.groupe === 'IDO (Idolem)'), 'IDO : 31 déc. et groupe');
+  assert.strictEqual(db2.prepare("SELECT echeance FROM achats WHERE numero = 'CL2333'").get().echeance, '2027-01-31', '50 % semaine sans IDO : 28 févr.');
+  const mca = db2.prepare("SELECT * FROM achats WHERE numero = 'CL2100'").get();
+  assert.strictEqual(mca.echeance, '2026-12-31'); assert.strictEqual(mca.groupe, 'Mouvement C’est assez');
+  const annie = AC.trouver(db2, 'Ido-Essentiel 50', 'annie@ido.ca');
+  assert.strictEqual(annie.lignes.length, 1); assert.strictEqual(annie.nom, 'Annie Gagnon');
+  assert.strictEqual(AC.trouver(db2, 'IDO-ESSENTIEL 50', 'bruno@ido.ca').nom, 'Bruno Roy');
+  assert.strictEqual(AC.trouver(db2, 'IDO-ESSENTIEL50', 'zzz@ido.ca'), null);
+  assert.strictEqual(AC.trouver(db2, 'IDO-ESSENTIEL50', null, true, { achatId: ido[1].id }).nom, 'Bruno Roy', 'lien équipe : la bonne personne');
+  assert.strictEqual(AC.trouver(db2, 'IDO-ESSENTIEL50', null, true, { achatId: ido[1].id }).lignes.length, 1);
+  // Carte cadeau : jamais réservable en ligne
+  AC.enregistrer(db2, { cle: 'ancien:CARTE-014', source: 'ancien', numero: 'CARTE-014', nom: 'Gagnant pickleball', courriel: 'pb@x.ca', libelle: 'Carte cadeau 100 $', produit: 'carte-cadeau', montant: 100 });
+  r = await post('/reserver', { commande: 'CARTE-014', courriel: 'pb@x.ca' });
+  assert.ok((await r.text()).includes('carte cadeau'), 'carte : message');
+  // Règles d'échéance appliquées après coup
+  db2.prepare("INSERT INTO achats (cle, source, numero, libelle, quantite, ligne_id) VALUES ('t1', 'ancien', 'CL1999', 'Provision 150 $', 1, 'achat:t1')").run();
+  r = await post('/equipe/achats/regles', {}, { cookie });
+  assert.strictEqual(db2.prepare("SELECT echeance FROM achats WHERE numero = 'CL1999'").get().echeance, '2027-02-28', 'provision');
+  // Page base de données, filtres et recherche
+  html = await (await fetch(`${base}/equipe/achats`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Tout ce qui a été acheté') && html.includes('CL2545') && html.includes('IDO-ESSENTIEL4'));
+  html = await (await fetch(`${base}/equipe/achats?etape=rabais`, { headers: { cookie } })).text();
+  assert.ok(html.includes('AK0003') && !html.includes('CL2545'), 'filtre rabais');
+  html = await (await fetch(`${base}/equipe/achats?q=ido`, { headers: { cookie } })).text();
+  assert.ok(html.includes('IDO-ESSENTIEL4') && !html.includes('CL2545'), 'recherche code corpo');
+  html = await (await fetch(`${base}/equipe/recherche?q=josee`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Base de données des achats') && html.includes('CL2545'), 'recherche générale inclut la base');
+  html = await (await fetch(`${base}/equipe/achats`)).text();
+  assert.ok(!html.includes('CL2545'), 'base protégée');
+
+  // Synchro Carbon Living : seulement les produits Ankhora
+  const faux = { gql: async () => ({ orders: { pageInfo: { hasNextPage: false }, nodes: [
+    { name: '#CL2602', email: 'Lea@x.ca', phone: null, createdAt: '2026-12-03T15:00:00Z', cancelledAt: null, billingAddress: { firstName: 'Léa', lastName: 'Roy', phone: '819 555-3333' }, shippingAddress: null,
+      lineItems: { nodes: [
+        { id: 'gid://shopify/LineItem/1', title: 'Coffret des fêtes Ankhora — Parcours Exploration', variantTitle: 'Clarté mentale', quantity: 1, vendor: 'Ankhora', product: { handle: 'coffret-exploration' }, originalTotalSet: { shopMoney: { amount: '195.00' } } },
+        { id: 'gid://shopify/LineItem/2', title: 'Huile C60 30 ml', variantTitle: null, quantity: 1, vendor: 'Carbon Living', product: { handle: 'huile-c60' }, originalTotalSet: { shopMoney: { amount: '89.00' } } }] } }] } }) };
+  assert.strictEqual(await AC.synchroniser(db2, faux, 'carbon', '2026-11-01'), 1, 'seule la ligne Ankhora');
+  await AC.synchroniser(db2, faux, 'carbon', '2026-11-01');
+  const c1 = db2.prepare("SELECT * FROM achats WHERE source = 'carbon'").all();
+  assert.strictEqual(c1.length, 1, 'synchro sans doublon');
+  assert.strictEqual(c1[0].numero, 'CL2602'); assert.strictEqual(c1[0].nom, 'Léa Roy'); assert.strictEqual(c1[0].produit, 'ankhora-exploration'); assert.strictEqual(c1[0].variante, 'Clarté mentale');
+  r = await post('/reserver', { commande: 'CL2602', courriel: 'lea@x.ca' });
+  assert.strictEqual(r.status, 303, 'commande Carbon Living réservable');
+  // Coffret « Je choisirai en réservant » : le client choisit son état
+  await AC.synchroniser(db2, { gql: async () => ({ orders: { pageInfo: { hasNextPage: false }, nodes: [{ name: '#CL2663', email: 'simon@x.ca', phone: null, createdAt: '2026-12-05T10:00:00Z', cancelledAt: null,
+    billingAddress: { firstName: 'Simon', lastName: 'C', phone: '' }, shippingAddress: null,
+    lineItems: { nodes: [{ id: 'gid://shopify/LineItem/9', title: 'Coffret Exploration', variantTitle: 'Offrir un état / Je choisirai en réservant', quantity: 1, vendor: 'Ankhora', originalTotalSet: { shopMoney: { amount: '299.00' } } }] } }] } }) }, 'carbon', '2026-11-01');
+  r = await post('/reserver', { commande: 'CL2663', courriel: 'simon@x.ca' });
+  const ts = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await fetch(`${base}/reserver/date?t=${ts}&l=0`)).text();
+  assert.ok(html.includes('Comment voulez-vous vous sentir') && html.includes('value="Calme &amp; Régulation"'), 'choix de l’état offert');
+  const ds = html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/)[1];
+  r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds });
+  assert.strictEqual(r.status, 400, 'état obligatoire');
+  r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds, etat: 'Calme & Régulation' });
+  html = await r.text();
+  if (!html.includes('C’est réservé')) { const m2 = html.match(/name="repas_(\w+)_0"/g) || []; assert.ok(html.includes('Le matin ou l’après-midi'), 'bloc AM/PM demandé'); r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds, etat: 'Calme & Régulation', repas_ok: '1', plage: 'AM · 9 h à 12 h', ...Object.fromEntries(m2.map((x) => { const k = x.match(/repas_\w+_0/)[0]; return [k, (html.split(`name="${k}"`)[1].match(/<option>([^<]+)<\/option>/) || [])[1]]; })) }); html = await r.text(); }
+  assert.ok(html.includes('C’est réservé'), 'réservé avec état');
+  assert.strictEqual(db2.prepare("SELECT etat FROM reservations WHERE commande = 'CL2663'").get().etat, 'Calme & Régulation');
+  assert.strictEqual(db2.prepare("SELECT plage FROM reservations WHERE commande = 'CL2663'").get().plage, 'AM · 9 h à 12 h', 'bloc enregistré');
+  AC.enregistrer(db2, { cle: 'ancien:CL2121', source: 'ancien', numero: 'CL2121', nom: 'Cathy R', libelle: 'Essentiel', produit: 'ankhora-signature', quantite: 1 });
+  const cc = await AC.completerCoordonnees(db2, { gql: async (q, v) => ({ orders: { nodes: v.q === 'name:#CL2121' ? [{ name: '#CL2121', email: 'Cathy@X.ca', phone: null, billingAddress: { phone: '5817220585' } }] : [] } }) });
+  assert.deepStrictEqual(cc.trouves, ['CL2121'], 'courriel trouvé dans Carbon Living');
+  assert.strictEqual(db2.prepare("SELECT courriel FROM achats WHERE numero = 'CL2121'").get().courriel, 'cathy@x.ca');
+  const idC = db2.prepare("SELECT id FROM achats WHERE numero = 'CL2121'").get().id;
+  await post('/equipe/achats/modifier', { id: String(idC), statut: 'actif', echeance: '', note: '', courriel: ' Cathy.R@X.ca ', telephone: '581 722-0585' }, { cookie });
+  assert.strictEqual(db2.prepare('SELECT courriel FROM achats WHERE id = ?').get(idC).courriel, 'cathy.r@x.ca', 'courriel modifiable par l’équipe');
+  // Échéance : pas de date après la date limite ; export des destinataires avec lien signé
+  const ech = new Date(Date.now() + 20 * 86400e3).toISOString().slice(0, 10);
+  AC.enregistrer(db2, { cle: 'ancien:AK0901', source: 'ancien', numero: 'AK0901', nom: 'Marie Échéance', courriel: 'marie@x.ca', libelle: 'Essentiel', produit: 'ankhora-signature', quantite: 1, echeance: ech });
+  const ex = await (await fetch(`${base}/equipe/achats/export?echeance=${ech}`, { headers: { cookie } })).json();
+  const me = ex.find((e) => e.numero === 'AK0901');
+  assert.ok(me && me.lien.includes('/r?c=AK0901&a='), 'export avec lien');
+  r = await fetch(base + new URL(me.lien).pathname + new URL(me.lien).search, { redirect: 'manual' });
+  const te = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await fetch(`${base}/reserver/date?t=${te}&l=0`)).text();
+  assert.ok(html.includes('au plus tard'), 'date limite affichée');
+  assert.ok(!(html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/g) || []).some((v) => v.slice(-11, -1) > ech), 'aucune date après l’échéance');
+  r = await fetch(`${base}/reserver?commande=AK0901&courriel=MARIE@x.ca`, { redirect: 'manual' });
+  assert.strictEqual(r.status, 303, 'lien du courriel : ouvre le parcours');
+  r = await fetch(`${base}/reserver?commande=AK0901&courriel=autre@x.ca`, { redirect: 'manual' });
+  assert.strictEqual(r.status, 200, 'mauvais courriel : formulaire');
+  r = await post('/reserver/confirmer', { t: te, l: '0', date: '2099-01-01', etat: 'Calme & Régulation' });
+  assert.strictEqual(r.status, 400, 'date après l’échéance refusée');
+
+  // Anciens forfaits : repas en sus (Essentiel) ou inclus (Ancrage), soin et soin nocturne en option, à régler sur place
+  db2.prepare('UPDATE espaces SET actif = 1').run();
+  const pe = AC.produitPour(db2, 'Essentiel 50%', true, true).produit;
+  AC.enregistrer(db2, { cle: 'ancien:CL2113', source: 'ancien', numero: 'CL2113', nom: 'Suzanne F', courriel: 'suz@x.ca', libelle: 'Essentiel 50%', produit: pe, quantite: 1 });
+  r = await fetch(`${base}/reserver?commande=CL2113&courriel=suz@x.ca`, { redirect: 'manual' });
+  const tz = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await fetch(`${base}/reserver/date?t=${tz}&l=0`)).text();
+  const dz = [...html.matchAll(/name="date" value="(\d{4}-\d{2}-\d{2})"/g)].pop()[1];
+  html = await (await post('/reserver/confirmer', { t: tz, l: '0', date: dz })).text();
+  assert.ok(html.includes('Voici vos choix, en sus') && html.includes('Dîner · 25\u00a0$'), 'repas en sus offert');
+  assert.ok(html.includes('Neurosensoriel Régulation') && html.includes('Crânio-sensoriel · 90 min · 245\u00a0$') && html.includes('La Vibrante · 265\u00a0$'), 'soins et soin nocturne offerts');
+  html = await (await post('/reserver/confirmer', { t: tz, l: '0', date: dz, repas_ok: '1', sus_diner: 'Poké saumon', sus_souper: 'Tofu bourguignon', soin: 'Crânio-sensoriel|45', soin2: 'Neurosensoriel Performance|45', nuit_ajout: 'La Vibrante' })).text();
+  assert.ok(html.includes('C’est réservé') && html.includes('total 585\u00a0$'), 'ajouts confirmés (souper avec la nuit)');
+  const rz = db2.prepare("SELECT r.note, e.nom espace FROM reservations r LEFT JOIN espaces e ON e.id = r.espace_id WHERE commande = 'CL2113'").get();
+  assert.strictEqual(rz.espace, 'La Vibrante'); assert.ok(rz.note.includes('À régler sur place'));
+  assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM soins WHERE commande = 'CL2113'").get().n, 2, 'deux soins');
+  const pa = AC.produitPour(db2, 'Ancrage & Équilibre', true, true).produit;
+  AC.enregistrer(db2, { cle: 'ancien:CL2475', source: 'ancien', numero: 'CL2475', nom: 'Sabrina C', courriel: 'sab@x.ca', libelle: 'Ancrage & Équilibre', produit: pa, quantite: 1 });
+  r = await fetch(`${base}/reserver?commande=CL2475&courriel=sab@x.ca`, { redirect: 'manual' });
+  const tAn = new URL(r.headers.get('location'), base).searchParams.get('t');
+  html = await (await post('/reserver/confirmer', { t: tAn, l: '0', date: dz })).text();
+  assert.ok(html.includes('Inclus dans votre parcours') && !html.includes('en sus'), 'Ancrage : dîner inclus');
+  const pd = AC.produitPour(db2, 'Essentiel 1 dodo', true, true).produit;
+  assert.strictEqual(L.produit(db2, pd).nuit, 1, '1 dodo = soin nocturne');
+
+  // Rapport : export CSV protégé par une clé
+  r = await fetch(`${base}/api/rapport/soins.csv?cle=mauvaise`);
+  assert.strictEqual(r.status, 403);
+  const csvS = await (await fetch(`${base}/api/rapport/soins.csv?cle=cle-test&du=2020-01-01&au=2099-12-31`)).text();
+  assert.ok(csvS.startsWith('date,heure,code') && /,C45,Crânio-sensoriel,45,/.test(csvS) && csvS.includes('CL2113'), 'soins exportés');
+  const csvJ = await (await fetch(`${base}/api/rapport/jours.csv?cle=cle-test&du=${dz}&au=${dz}`)).text();
+  assert.ok(csvJ.split('\n')[1].startsWith(dz), 'jours exportés');
+
+  // Accès : invitation, rôles, journal
+  const AU = require('../src/acces');
+  r = await fetch(base + '/equipe/acces/ajouter', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: 'nom=M%C3%A9lanie+Guay&courriel=mel%40ankhora.care&role=soutien' });
+  const lienInv = decodeURIComponent(new URL(r.headers.get('location'), base).searchParams.get('lien'));
+  const tInv = new URL(lienInv).searchParams.get('t');
+  r = await fetch(base + '/equipe/invitation?t=' + tInv, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'mdp=unbonmotdepasse&mdp2=unbonmotdepasse' });
+  assert.strictEqual(r.status, 303, 'mot de passe choisi');
+  r = await fetch(base + '/equipe/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=MEL%40ankhora.care&motdepasse=unbonmotdepasse' });
+  const ckMel = r.headers.get('set-cookie').split(';')[0];
+  html = await (await fetch(base + '/equipe/calendrier', { headers: { cookie: ckMel } })).text();
+  assert.ok(html.includes('Accès soutien') && html.includes('cal-d') && !html.includes('/equipe/reglages"'), 'soutien voit le calendrier');
+  r = await fetch(base + '/equipe/annuler', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=1' });
+  assert.strictEqual(r.status, 403, 'soutien ne change rien');
+  r = await fetch(base + '/equipe/acces', { headers: { cookie: ckMel } });
+  assert.strictEqual(r.status, 403, 'soutien sans accès admin');
+  html = await (await fetch(base + '/equipe/nocturnes', { headers: { cookie } })).text();
+  assert.ok(html.includes('Taux d’occupation'), 'soins nocturnes');
+  html = await (await fetch(base + '/equipe/journal', { headers: { cookie } })).text();
+  assert.ok(html.includes('Accès ajouté') && html.includes('Mélanie Guay') && html.includes('Connexion'), 'journal');
+
+  // Inventaire des plats : compte, réception, sorties par les repas réservés
+  const INV = require('../src/inventaire');
+  const plats = INV.plats(db2);
+  const iS = plats.findIndex((x) => x.nom === 'Soupe repas végé');
+  assert.ok(iS >= 0 && plats[iS].suivi === 1 && plats.find((x) => /^Poké/.test(x.nom)).suivi === 0, 'plats suivis par défaut');
+  r = await fetch(base + '/equipe/inventaire/compte', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `date=2020-01-01&q${iS}=20` });
+  r = await fetch(base + '/equipe/inventaire/reception', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `q${iS}=10&note=Livraison` });
+  const apres = INV.etat(db2, 'Soupe repas végé');
+  const servisDepuis = db2.prepare("SELECT COALESCE(SUM(x.quantite),0) n FROM repas x JOIN reservations r ON r.id = x.reservation_id WHERE r.statut='confirmee' AND x.choix = 'Soupe repas végé' AND x.date >= '2020-01-01'").get().n;
+  assert.strictEqual(apres.enStock + apres.aVenir, 30 - servisDepuis + apres.aVenir - (servisDepuis - (servisDepuis)), 'stock = compte + réception − repas');
+  assert.strictEqual(apres.enStock, 30 - (servisDepuis - apres.aVenir), 'stock du jour');
+  assert.strictEqual(apres.prevu, apres.enStock - apres.aVenir);
+  html = await (await fetch(base + '/equipe/inventaire', { headers: { cookie } })).text();
+  assert.ok(html.includes('Inventaire des plats') && html.includes('Soupe repas végé'), 'page inventaire');
+
+  srv.close();
+  console.log('Tous les tests passent.');
+})().catch((e) => { console.error(e); process.exit(1); });
