@@ -1,0 +1,222 @@
+// Courriels de confirmation de réservation : modèles modifiables par l'administration, envoyés par Klaviyo.
+'use strict';
+const L = require('./logic');
+const R = require('./repas');
+
+const GPS = 'https://www.google.com/maps/search/?api=1&query=45.2863395%2C-72.4907833';
+const CDN = 'https://cdn.shopify.com/s/files/1/0705/4894/7114/files/';
+
+const VARIABLES = {
+  prenom: 'Prénom du client', nom: 'Nom complet', commande: 'Numéro de commande (AK…)', date: 'Date de la visite',
+  date_depart: 'Lendemain (départ du soin nocturne)', heure: 'Heure d’arrivée ou bloc', parcours: 'Parcours', etat: 'État choisi',
+  espace: 'Espace du soin nocturne', personnes: 'Nombre de personnes', repas: 'Repas choisis', soins: 'Soins de bio-optimisation', gps: 'Lien Google Maps',
+};
+
+const APPORTER = `## À apporter
+- Deux grandes serviettes
+- Une bouteille d’eau
+- Ton maillot de bain et des sandales d’intérieur
+- Un petit cahier et un crayon
+
+**Petit conseil :** privilégie des vêtements doux et confortables.`;
+const SOINS = `## Envie de bonifier ton expérience ?
+Tu aimerais ajouter un soin de bio-optimisation à ta journée ? Bien plus qu’un massage : un soin qui parle au système nerveux. Réponds simplement à ce courriel ou appelle-nous au 450 324-0369, et nous vérifierons les disponibilités.`;
+const ARRIVEE = `## Pour venir
+**Espace Ankhora :** 150, chemin Foster, Lac-Brome
+
+[bouton: Ouvrir l’itinéraire dans Google Maps]({{gps}})
+
+**Téléphone :** 450 324-0369 · **Courriel :** hello@ankhora.care`;
+const FIN = `## Au plaisir de t’accueillir
+Nous avons très hâte de te recevoir. Merci de te choisir.
+
+Avec amour,
+L’équipe d’Ankhora`;
+const CHANGER = `## Changer ta date
+Ta visite peut toujours être déplacée : préviens-nous au moins 72 heures à l’avance et le changement se fait sans frais. Plus près de la date, une partie de la valeur est retenue (25 % à moins de 72 h, 50 % à moins de 48 h, la totalité à moins de 24 h).`;
+
+const journee = (titre, horaire, extra) => `Bonjour {{prenom}},
+
+Quelle joie de t’accueillir pour ton parcours **${titre}**. Un moment pour toi, pour ton corps, et pour retrouver ton état.
+
+## Ta réservation
+- **Parcours :** {{parcours}}
+- **État :** {{etat}}
+- **Date :** {{date}}
+- **Arrivée :** ${horaire}
+- **Personnes :** {{personnes}}
+- **Commande :** {{commande}}
+${extra || ''}
+${APPORTER}
+
+${SOINS}
+
+${ARRIVEE}
+
+${CHANGER}
+
+${FIN}`;
+
+const nocturne = (titre, extraIntro) => `Bonjour {{prenom}},
+
+Quelle joie de savoir que tu as choisi de t’offrir ce moment, pour ton corps, ton cœur et ta conscience. Toute l’équipe d’Ankhora est honorée de t’accueillir pour ton parcours **${titre}**.${extraIntro || ''}
+
+## Ta réservation
+- **Parcours :** {{parcours}}
+- **État :** {{etat}}
+- **Jour 1 :** {{date}}, arrivée à l’Espace Ankhora quelques minutes avant 9 h. Parcours de 9 h à 16 h.
+- **Soin nocturne :** {{espace}}, le soir du jour 1, à partir de 16 h
+- **Jour 2 :** {{date_depart}}, petit-déjeuner entre 8 h et 9 h, départ au plus tard à 11 h
+- **Personnes :** {{personnes}}
+- **Commande :** {{commande}}
+
+## Tes repas
+{{repas}}
+
+Le dîner est servi au pavillon Ankhora entre 12 h et 13 h. **Allergies ou intolérances ?** Réponds simplement à ce courriel.
+
+## Ton soin nocturne d’intégration
+Ton parcours comprend un soin nocturne dans l’espace **{{espace}}**, un environnement fréquentiel pensé pour le repos et l’intégration : le corps poursuit pendant la nuit ce qu’il a reçu le jour.
+
+## À apporter
+- Deux grandes serviettes
+- Une bouteille d’eau
+- Ton maillot de bain et des sandales d’intérieur
+- Un petit cahier et un crayon
+- Ton téléphone et des écouteurs pour les pratiques guidées (nous pouvons t’en prêter)
+- Des souliers de marche et un livre inspirant
+
+**Petit conseil :** privilégie des vêtements doux et confortables.
+
+${SOINS}
+
+${ARRIVEE}
+
+${CHANGER}
+
+${FIN}`;
+
+const DEFAUTS = {
+  decouverte: { nom: 'Découverte', sujet: '🌿 Ta Découverte chez Ankhora est confirmée !', corps: journee('Découverte', '{{heure}}, quelques minutes avant ton heure. Compte environ une heure.') },
+  exploration: { nom: 'Exploration', sujet: '🌿 Ton Exploration chez Ankhora est confirmée !', corps: journee('Exploration', '{{heure}}. Arrive quelques minutes avant le début de ton bloc.') },
+  signature: { nom: 'Signature', sujet: '🌿 Ta journée Signature chez Ankhora est confirmée !', corps: journee('Signature', 'quelques minutes avant 9 h. Parcours de 9 h à 16 h.', `
+## Ton dîner est inclus
+{{repas}}
+
+Il est servi au pavillon Ankhora entre 12 h et 13 h. **Allergies ou intolérances ?** Réponds simplement à ce courriel.
+`) },
+  immersion: { nom: 'Immersion', sujet: '✨ Ton Immersion chez Ankhora est confirmée !', corps: nocturne('Immersion', ' Ton Immersion comprend aussi le rituel d’intégration du soir et l’activation du matin.') },
+  vip: { nom: 'VIP', sujet: '✨ Ton parcours VIP chez Ankhora est confirmé !', corps: nocturne('VIP', `
+
+## Ton bonus VIP
+Pour amorcer ton expérience en douceur avant même ton arrivée, voici une méditation guidée pour apaiser le mental et détendre le corps.
+
+[bouton: Écouter ta méditation guidée](https://vimeo.com/1117518332?fl=pl&fe=sh)`) },
+  journee: { nom: 'Anciens forfaits et autres (journée)', sujet: '🌿 Ta journée chez Ankhora est confirmée !', corps: journee('{{parcours}}', 'quelques minutes avant 9 h. Parcours de 9 h à 16 h.', `
+## Tes repas
+{{repas}}
+`) },
+  nuit: { nom: 'Anciens forfaits avec soin nocturne', sujet: '✨ Ton parcours chez Ankhora est confirmé !', corps: nocturne('{{parcours}}') },
+};
+
+function init(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS courriels (
+    cle TEXT PRIMARY KEY, nom TEXT NOT NULL, sujet TEXT NOT NULL, corps TEXT NOT NULL, actif INTEGER NOT NULL DEFAULT 0,
+    maj_le TEXT NOT NULL DEFAULT (datetime('now')), maj_par TEXT)`);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'confirmation_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN confirmation_le TEXT');
+  const ins = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps) VALUES (?, ?, ?, ?)');
+  for (const [k, d] of Object.entries(DEFAUTS)) ins.run(k, d.nom, d.sujet, d.corps);
+}
+function liste(db) { return db.prepare('SELECT * FROM courriels').all().sort((a, b) => Object.keys(DEFAUTS).indexOf(a.cle) - Object.keys(DEFAUTS).indexOf(b.cle)); }
+function modele(db, cle) { return db.prepare('SELECT * FROM courriels WHERE cle = ?').get(cle); }
+function enregistrer(db, cle, { sujet, corps, actif }, qui) {
+  db.prepare("UPDATE courriels SET sujet = ?, corps = ?, actif = ?, maj_le = datetime('now'), maj_par = ? WHERE cle = ?").run(String(sujet).slice(0, 200), String(corps).slice(0, 20000), actif ? 1 : 0, qui || null, cle);
+}
+function remettre(db, cle) { const d = DEFAUTS[cle]; if (d) db.prepare('UPDATE courriels SET sujet = ?, corps = ? WHERE cle = ?').run(d.sujet, d.corps, cle); }
+
+/** Le modèle qui va avec une réservation */
+function clePour(res) {
+  const h = res.produit;
+  if (h === 'ankhora-decouverte') return 'decouverte';
+  if (h === 'ankhora-exploration') return 'exploration';
+  if (h === 'ankhora-signature') return 'signature';
+  if (h === 'ankhora-immersion') return 'immersion';
+  if (h === 'parcours-alta-vip') return 'vip';
+  return res.espace_id ? 'nuit' : 'journee';
+}
+
+/** Valeurs à mettre dans le modèle */
+function valeurs(db, id) {
+  const r = db.prepare(`SELECT r.*, p.nom produit_nom, e.nom espace_nom FROM reservations r JOIN produits p ON p.handle = r.produit
+    LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.id = ?`).get(id);
+  if (!r) return null;
+  const repas = R.deReservation(db, id).map((x) => `${R.MOMENTS.find((m) => m.k === x.moment).nom} : ${x.choix}${x.quantite > 1 ? ' × ' + x.quantite : ''}`);
+  const soins = db.prepare(`SELECT type, duree, heure FROM soins WHERE reservation_id = ? AND statut = 'confirme'`).all(id).map((s) => `${s.type} ${s.duree} min${s.heure ? ' à ' + s.heure : ''}`);
+  return {
+    r, cle: clePour(r),
+    v: {
+      prenom: String(r.nom).split(' ')[0], nom: r.nom, commande: r.commande || '—', date: L.longDate(r.date), date_depart: L.longDate(L.addDays(r.date, 1)),
+      heure: r.plage || '9 h', parcours: r.produit_nom, etat: r.etat || 'à choisir avec l’équipe', espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
+      repas: repas.length ? repas.map((x) => '- ' + x).join('\n') : 'Aucun repas choisi pour l’instant.', soins: soins.join(', ') || 'Aucun', gps: GPS,
+    },
+  };
+}
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function remplir(texte, v) { return String(texte).replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (k in v ? v[k] : m)); }
+
+/** Texte simple → HTML aux couleurs d'Ankhora. ## titre, - puce, **gras**, [texte](lien), [bouton: texte](lien). */
+function enHtml(corps) {
+  const ligne = (t) => esc(t)
+    .replace(/\[bouton:\s*([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, a, u) => `<a href="${u}" style="display:inline-block;background:#1A1714;color:#F6F1EA;text-decoration:none;border-radius:999px;padding:13px 26px;font-size:13px;letter-spacing:.12em;text-transform:uppercase">${a}</a>`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" style="color:#C57B4E">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  const blocs = String(corps).replace(/\r/g, '').split(/\n\s*\n/);
+  return blocs.map((b) => {
+    const ls = b.split('\n').filter((x) => x.trim());
+    if (!ls.length) return '';
+    let out = '';
+    let liste = [];
+    const vider = () => { if (liste.length) { out += `<ul style="margin:0 0 14px;padding-left:20px">${liste.map((x) => `<li style="margin:4px 0">${ligne(x)}</li>`).join('')}</ul>`; liste = []; } };
+    for (const l of ls) {
+      if (/^##\s+/.test(l)) { vider(); out += `<p style="margin:26px 0 8px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#C57B4E;font-weight:600">${ligne(l.replace(/^##\s+/, ''))}</p>`; }
+      else if (/^-\s+/.test(l)) liste.push(l.replace(/^-\s+/, ''));
+      else { vider(); out += `<p style="margin:0 0 12px">${ligne(l)}</p>`; }
+    }
+    vider();
+    return out;
+  }).join('');
+}
+function document(sujet, interieur) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(sujet)}</title></head><body style="margin:0;padding:0;background:#ECE4D7">${interieur}</body></html>`;
+}
+function page(sujet, corpsHtml) {
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#ECE4D7;font-family:'Source Sans 3',Arial,sans-serif;color:#2C2724;font-size:16px;line-height:1.6"><tr><td align="center" style="padding:24px 12px">
+<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#F6F1EA;border-radius:16px;overflow:hidden">
+<tr><td style="background:#1A1714;padding:28px 32px"><img src="https://cdn.klaviyomail.com/company/RSwqpA/images/94a1a28f-676b-493b-90b4-da81021a652d.png" alt="Ankhora" width="150" style="display:block;border:0">
+<div style="margin-top:10px;font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#C57B4E">S’ancrer pour s’élever</div></td></tr>
+<tr><td style="padding:30px 32px 10px"><h1 style="font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:27px;line-height:1.25;color:#1A1714;margin:0 0 18px">${esc(sujet).replace(/^[^\wÀ-ÿ]+/, '')}</h1>${corpsHtml}</td></tr>
+<tr><td style="background:#2C2724;padding:18px 32px;color:#D9CDBB;font-size:12px;line-height:1.6" align="center">Ankhora rassemble ce que la vie disperse.<br>150, chemin Foster, Lac-Brome J0E 1R0 · 450 324-0369 · hello@ankhora.care</td></tr>
+</table></td></tr></table>`;
+}
+/** { sujet, html } prêts à envoyer pour une réservation (ou pour un modèle donné, en aperçu) */
+function composer(db, id, cleForcee, brouillon) {
+  const x = valeurs(db, id);
+  if (!x) return null;
+  const m = brouillon || modele(db, cleForcee || x.cle);
+  const sujet = remplir(m.sujet, x.v);
+  return { cle: cleForcee || x.cle, actif: Boolean(m.actif), sujet, html: page(sujet, enHtml(remplir(m.corps, x.v))), courriel: x.r.courriel, nom: x.r.nom };
+}
+
+const EXEMPLE = {
+  prenom: 'Julie', nom: 'Julie Exemple', commande: 'AK1001', date: 'samedi 9 janvier 2027', date_depart: 'dimanche 10 janvier 2027', heure: '10 h',
+  parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
+};
+/** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */
+function apercu(cle, m) {
+  const v = { ...EXEMPLE, heure: cle === 'exploration' ? 'AM · 9 h à 12 h' : cle === 'decouverte' ? '10 h' : '9 h', parcours: (DEFAUTS[cle] || {}).nom || 'Parcours' };
+  const sujet = remplir(m.sujet, v);
+  return document(sujet, page(sujet, enHtml(remplir(m.corps, v))));
+}
+
+module.exports = { apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };

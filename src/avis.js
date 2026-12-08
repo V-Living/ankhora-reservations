@@ -20,7 +20,7 @@ function details(db, id) {
     reservation_id: r.id, commande: r.commande || '', prenom, nom: reste.join(' '), nom_complet: r.nom,
     courriel: r.courriel || '', telephone: r.telephone || '', date: r.date, date_texte: L.longDate(r.date),
     parcours: r.produit_nom, etat: r.etat || '', espace: r.espace_nom || '', personnes: r.personnes,
-    soins: soins.join(', '), repas: repas.join(' · '), note: r.note || '',
+    soins: soins.join(', '), repas: repas.join(' · '), note: r.note || '', plage: r.plage || '',
     source: r.source === 'client' ? 'en ligne' : 'équipe', lien: `${BASE}/equipe?date=${r.date}`,
   };
 }
@@ -45,7 +45,6 @@ async function nouvelleReservation(db, id) {
   if (!d) return;
   try {
     await evenement('Ankhora · Nouvelle réservation', EQUIPE, d);
-    if (d.courriel) await evenement('Ankhora · Réservation confirmée', d.courriel, d);
   } catch (e) { console.error('Avis Klaviyo :', e.message); }
 }
 
@@ -61,4 +60,24 @@ async function essai() {
   await evenement('Ankhora · Nouvelle réservation', EQUIPE, d);
 }
 
-module.exports = { details, nouvelleReservation, configure, essai, EQUIPE };
+/** Courriel de confirmation au client (modèle de l'onglet Courriels). Retourne { ok, raison }. */
+async function confirmationClient(db, id) {
+  const C = require('./courriels');
+  const c = C.composer(db, id);
+  if (!c) return { ok: false, raison: 'Réservation introuvable.' };
+  if (!c.actif) return { ok: false, raison: `Le modèle « ${C.modele(db, c.cle).nom} » n’est pas encore activé.` };
+  if (!c.courriel) return { ok: false, raison: 'Pas de courriel pour ce client.' };
+  if (!configure()) return { ok: false, raison: 'Klaviyo n’est pas branché.' };
+  try {
+    await evenement('Ankhora · Confirmation de réservation', c.courriel, { reservation_id: id, sujet: c.sujet, corps_html: c.html, prenom: String(c.nom).split(' ')[0] });
+    db.prepare("UPDATE reservations SET confirmation_le = datetime('now') WHERE id = ?").run(id);
+    return { ok: true };
+  } catch (e) { return { ok: false, raison: e.message }; }
+}
+/** Essai d'un modèle à l'adresse de l'équipe */
+async function essaiModele(sujet, html) {
+  if (!configure()) throw new Error('La variable KLAVIYO_API_KEY est vide dans Render.');
+  await evenement('Ankhora · Confirmation de réservation', EQUIPE, { reservation_id: 0, sujet: '[Essai] ' + sujet, corps_html: html, prenom: 'Essai' });
+}
+
+module.exports = { confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };

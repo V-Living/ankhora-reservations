@@ -121,10 +121,10 @@ function reserver(db, r) {
     if (deja + (r.personnes || 1) > (r.quantite || 1)) return { ok: false, raison: deja ? 'Ce parcours est déjà réservé.' : 'Il n’y a pas assez de parcours dans cette commande pour ce nombre de personnes.' };
   }
   const info = db.prepare(`INSERT INTO reservations
-    (date, produit, etat, espace_id, nom, courriel, telephone, commande, ligne_id, personnes, source, hors_capacite, note, cle_import)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    (date, produit, etat, espace_id, nom, courriel, telephone, commande, ligne_id, personnes, source, hors_capacite, note, cle_import, plage)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     r.date, r.produit, r.etat || null, v.espace_id, r.nom, r.courriel || null, r.telephone || null,
-    r.commande || null, r.ligne_id || null, r.personnes || 1, r.source, r.horsCapacite ? 1 : 0, r.note || null, r.cle_import || null);
+    r.commande || null, r.ligne_id || null, r.personnes || 1, r.source, r.horsCapacite ? 1 : 0, r.note || null, r.cle_import || null, r.plage || null);
   return { ok: true, id: Number(info.lastInsertRowid) };
 }
 
@@ -179,15 +179,19 @@ function modifier(db, id, c, horsCapacite) {
   if (!cur) return { ok: false, raison: 'Réservation introuvable.' };
   const n = { ...cur, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v !== undefined)) };
   db.prepare(`UPDATE reservations SET statut = 'modif' WHERE id = ?`).run(id);
-  const v = verifier(db, n.date, n.produit, { personnes: Number(n.personnes) || 1, espaceNom: c.espaceNom || null, horsCapacite });
+  const retirer = c.espaceNom === '__aucun';
+  const espaceNom = retirer ? null : c.espaceNom || null;
+  // Un soin nocturne peut s'ajouter à n'importe quel parcours (ex. ancien forfait avec une nuit)
+  const garderNuit = !retirer && !espaceNom && cur.espace_id;
+  const v = verifier(db, n.date, n.produit, { personnes: Number(n.personnes) || 1, espaceNom, horsCapacite, nuit: Boolean(espaceNom) || (garderNuit && cur.date !== n.date) });
   db.prepare(`UPDATE reservations SET statut = 'confirmee' WHERE id = ?`).run(id);
   if (!v.ok) return v;
-  let espace_id = v.espace_id;
-  if (produit(db, n.produit).nuit && !c.espaceNom && cur.espace_id && cur.date === n.date) espace_id = cur.espace_id;
+  let espace_id = retirer ? null : v.espace_id;
+  if (garderNuit && cur.date === n.date) espace_id = cur.espace_id;
   db.prepare(`UPDATE reservations SET date = ?, produit = ?, etat = ?, espace_id = ?, nom = ?, courriel = ?, telephone = ?,
-    commande = ?, personnes = ?, note = ?, hors_capacite = ? WHERE id = ?`).run(
+    commande = ?, personnes = ?, note = ?, hors_capacite = ?, plage = ? WHERE id = ?`).run(
     n.date, n.produit, n.etat || null, espace_id, n.nom, n.courriel || null, n.telephone || null, n.commande || null,
-    Number(n.personnes) || 1, n.note || null, horsCapacite ? 1 : cur.hors_capacite, id);
+    Number(n.personnes) || 1, n.note || null, horsCapacite ? 1 : cur.hors_capacite, n.plage || null, id);
   return { ok: true };
 }
 
@@ -209,4 +213,15 @@ function rechercher(db, texte) {
   }).slice(0, 100);
 }
 
-module.exports = { rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };
+/** Heures ou blocs offerts pour un produit, avec les places qui restent (Infinity = pas de limite par plage) */
+function plages(db, handle, date) {
+  const s = settings(db);
+  const liste = (s.plages || {})[handle] || [];
+  return liste.map((nom) => {
+    const pris = date ? db.prepare(`SELECT COALESCE(SUM(personnes), 0) n FROM reservations WHERE date = ? AND produit = ? AND plage = ? AND statut = 'confirmee'`).get(date, handle, nom).n : 0;
+    const max = Number(s.max_par_plage) || 0;
+    return { nom, pris, reste: max ? Math.max(0, max - pris) : Infinity };
+  });
+}
+
+module.exports = { plages, rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };

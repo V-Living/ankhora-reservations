@@ -16,6 +16,12 @@ const DEFAULT_SETTINGS = {
   jours_ouverts: [0, 1, 2, 3, 5, 6], // 0 = dimanche … 6 = samedi (fermé le jeudi)
   horizon_jours: 90,
   heure_depart_immersion: '11h',
+  // Heures d'arrivée au choix (Découverte : à l'heure ; Exploration : bloc du matin ou de l'après-midi)
+  plages: {
+    'ankhora-decouverte': ['10 h', '11 h', '13 h', '14 h', '15 h'],
+    'ankhora-exploration': ['AM · 9 h à 12 h', 'PM · 13 h à 16 h'],
+  },
+  max_par_plage: 0, // 0 = pas de limite par plage (seulement les places du jour)
   // Repas inclus par parcours (le client les choisit en réservant ; le petit-déjeuner est toujours le même)
   repas_inclus: {
     'ankhora-signature': ['diner'],
@@ -112,6 +118,10 @@ function open(file) {
   }
   const ip2 = db.prepare('INSERT OR IGNORE INTO produits (handle, nom, compte_place, nuit) VALUES (?, ?, ?, ?)');
   for (const p of DEFAULT_PRODUITS) ip2.run(p.handle, p.nom, p.compte_place, p.nuit);
+  // Heure ou bloc choisi (Découverte, Exploration)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'plage'").get()) db.exec('ALTER TABLE reservations ADD COLUMN plage TEXT');
+  // Promo portes ouvertes des 3 et 4 janvier : elle comprend un soin nocturne (Valérie, 7 déc. 2026)
+  db.exec("UPDATE produits SET nuit = 1 WHERE handle LIKE 'ancien-%' AND (handle LIKE '%po-3-4%' OR handle LIKE '%po-34%' OR lower(nom) LIKE 'po 3%4%') AND nuit = 0");
   // Anciens forfaits « 1 dodo » ou « + nuit » : ils comprennent un soin nocturne
   db.exec("UPDATE produits SET nuit = 1 WHERE handle LIKE 'ancien-%' AND (handle LIKE '%dodo%' OR handle LIKE '%nuit%') AND nuit = 0");
   // « Faire ses provisions » : échéance ramenée du 30 avril au 28 février 2027 (Valérie, 5 déc. 2026), une seule fois
