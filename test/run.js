@@ -461,9 +461,10 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(r.status, 400, 'état obligatoire');
   r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds, etat: 'Calme & Régulation' });
   html = await r.text();
-  if (!html.includes('C’est réservé')) { const m2 = html.match(/name="repas_(\w+)_0"/g) || []; r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds, etat: 'Calme & Régulation', repas_ok: '1', ...Object.fromEntries(m2.map((x) => { const k = x.match(/repas_\w+_0/)[0]; return [k, (html.split(`name="${k}"`)[1].match(/<option>([^<]+)<\/option>/) || [])[1]]; })) }); html = await r.text(); }
+  if (!html.includes('C’est réservé')) { const m2 = html.match(/name="repas_(\w+)_0"/g) || []; assert.ok(html.includes('Le matin ou l’après-midi'), 'bloc AM/PM demandé'); r = await post('/reserver/confirmer', { t: ts, l: '0', date: ds, etat: 'Calme & Régulation', repas_ok: '1', plage: 'AM · 9 h à 12 h', ...Object.fromEntries(m2.map((x) => { const k = x.match(/repas_\w+_0/)[0]; return [k, (html.split(`name="${k}"`)[1].match(/<option>([^<]+)<\/option>/) || [])[1]]; })) }); html = await r.text(); }
   assert.ok(html.includes('C’est réservé'), 'réservé avec état');
   assert.strictEqual(db2.prepare("SELECT etat FROM reservations WHERE commande = 'CL2663'").get().etat, 'Calme & Régulation');
+  assert.strictEqual(db2.prepare("SELECT plage FROM reservations WHERE commande = 'CL2663'").get().plage, 'AM · 9 h à 12 h', 'bloc enregistré');
   AC.enregistrer(db2, { cle: 'ancien:CL2121', source: 'ancien', numero: 'CL2121', nom: 'Cathy R', libelle: 'Essentiel', produit: 'ankhora-signature', quantite: 1 });
   const cc = await AC.completerCoordonnees(db2, { gql: async (q, v) => ({ orders: { nodes: v.q === 'name:#CL2121' ? [{ name: '#CL2121', email: 'Cathy@X.ca', phone: null, billingAddress: { phone: '5817220585' } }] : [] } }) });
   assert.deepStrictEqual(cc.trouves, ['CL2121'], 'courriel trouvé dans Carbon Living');
@@ -521,6 +522,41 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.ok(csvS.startsWith('date,heure,code') && /,C45,Crânio-sensoriel,45,/.test(csvS) && csvS.includes('CL2113'), 'soins exportés');
   const csvJ = await (await fetch(`${base}/api/rapport/jours.csv?cle=cle-test&du=${dz}&au=${dz}`)).text();
   assert.ok(csvJ.split('\n')[1].startsWith(dz), 'jours exportés');
+
+  // Accès : invitation, rôles, journal
+  const AU = require('../src/acces');
+  r = await fetch(base + '/equipe/acces/ajouter', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: 'nom=M%C3%A9lanie+Guay&courriel=mel%40ankhora.care&role=soutien' });
+  const lienInv = decodeURIComponent(new URL(r.headers.get('location'), base).searchParams.get('lien'));
+  const tInv = new URL(lienInv).searchParams.get('t');
+  r = await fetch(base + '/equipe/invitation?t=' + tInv, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'mdp=unbonmotdepasse&mdp2=unbonmotdepasse' });
+  assert.strictEqual(r.status, 303, 'mot de passe choisi');
+  r = await fetch(base + '/equipe/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=MEL%40ankhora.care&motdepasse=unbonmotdepasse' });
+  const ckMel = r.headers.get('set-cookie').split(';')[0];
+  html = await (await fetch(base + '/equipe/calendrier', { headers: { cookie: ckMel } })).text();
+  assert.ok(html.includes('Accès soutien') && html.includes('cal-d') && !html.includes('/equipe/reglages"'), 'soutien voit le calendrier');
+  r = await fetch(base + '/equipe/annuler', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=1' });
+  assert.strictEqual(r.status, 403, 'soutien ne change rien');
+  r = await fetch(base + '/equipe/acces', { headers: { cookie: ckMel } });
+  assert.strictEqual(r.status, 403, 'soutien sans accès admin');
+  html = await (await fetch(base + '/equipe/nocturnes', { headers: { cookie } })).text();
+  assert.ok(html.includes('Taux d’occupation'), 'soins nocturnes');
+  html = await (await fetch(base + '/equipe/journal', { headers: { cookie } })).text();
+  assert.ok(html.includes('Accès ajouté') && html.includes('Mélanie Guay') && html.includes('Connexion'), 'journal');
+
+  // Inventaire des plats : compte, réception, sorties par les repas réservés
+  const INV = require('../src/inventaire');
+  const plats = INV.plats(db2);
+  const iS = plats.findIndex((x) => x.nom === 'Soupe repas végé');
+  assert.ok(iS >= 0 && plats[iS].suivi === 1 && plats.find((x) => /^Poké/.test(x.nom)).suivi === 0, 'plats suivis par défaut');
+  r = await fetch(base + '/equipe/inventaire/compte', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `date=2020-01-01&q${iS}=20` });
+  r = await fetch(base + '/equipe/inventaire/reception', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `q${iS}=10&note=Livraison` });
+  const apres = INV.etat(db2, 'Soupe repas végé');
+  const servisDepuis = db2.prepare("SELECT COALESCE(SUM(x.quantite),0) n FROM repas x JOIN reservations r ON r.id = x.reservation_id WHERE r.statut='confirmee' AND x.choix = 'Soupe repas végé' AND x.date >= '2020-01-01'").get().n;
+  assert.strictEqual(apres.enStock + apres.aVenir, 30 - servisDepuis + apres.aVenir - (servisDepuis - (servisDepuis)), 'stock = compte + réception − repas');
+  assert.strictEqual(apres.enStock, 30 - (servisDepuis - apres.aVenir), 'stock du jour');
+  assert.strictEqual(apres.prevu, apres.enStock - apres.aVenir);
+  html = await (await fetch(base + '/equipe/inventaire', { headers: { cookie } })).text();
+  assert.ok(html.includes('Inventaire des plats') && html.includes('Soupe repas végé'), 'page inventaire');
 
   srv.close();
   console.log('Tous les tests passent.');
