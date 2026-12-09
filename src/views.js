@@ -151,6 +151,92 @@ const CSS_AVIS = `
 .avis a em{display:block;font-style:normal;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#fff;margin-top:8px}
 @keyframes avis{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
 `;
+const CSS_EQUIPE = `
+/* Espace équipe : fond Carbon, cuivre et Ember (même style que les Indicateurs) */
+body.eq{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copper:#B07A55;--stone:#8E847C;--sand:#C9BBA8;--ligne:#3A332E;--champ:#221D1A;background:var(--carbon);color:var(--linen);color-scheme:dark}
+.eq a{color:var(--linen)}
+.eq ::selection{background:var(--ember);color:var(--carbon)}
+.eq .top{background:#141110;border-bottom:1px solid var(--ligne);padding:16px 24px}
+.eq .top .logo{height:30px;width:auto;display:block}
+.eq .top nav{gap:6px 4px}
+.eq .top nav a{font-size:12px;letter-spacing:.16em;color:var(--sand);padding:7px 10px;border-radius:999px}
+.eq .top nav a:hover{color:var(--linen);background:#241F1C}
+.eq .top nav a.on{color:var(--carbon);background:var(--ember)}
+.eq .cherche{background:var(--champ);border-color:#4A413B;border-radius:999px}
+.eq .cherche input{border:0;background:transparent;border-radius:0;padding:11px 0}
+.eq .wrap{max-width:1200px}
+.eq h1,.eq h2,.eq h3{color:var(--linen)}
+.eq .lbl{color:var(--sand);letter-spacing:.24em}
+.eq .muted{color:var(--stone)}
+.eq .card{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px}
+.eq label{color:var(--sand);font-weight:400;font-size:12px;letter-spacing:.12em;text-transform:uppercase}
+.eq label:has(input[type=checkbox]),.eq label:has(input[type=radio]){text-transform:none;letter-spacing:0;font-size:15px;color:var(--linen)}
+.eq input,.eq select,.eq textarea{background:var(--champ);border:1px solid #4A413B;color:var(--linen);border-radius:10px}
+.eq input:focus,.eq select:focus,.eq textarea:focus{outline:none;border-color:var(--ember)}
+.eq input::placeholder,.eq textarea::placeholder{color:#7d736b}
+.eq input[type=checkbox],.eq input[type=radio]{width:18px;height:18px;accent-color:var(--ember);vertical-align:-3px}
+.eq .btn{background:var(--ember);border-color:var(--ember);color:var(--carbon);border-radius:999px}
+.eq .btn:hover{background:#D48B5E;border-color:#D48B5E}
+.eq .btn--line{background:transparent;color:var(--linen);border-color:var(--copper)}
+.eq .btn--line:hover{background:var(--ember);border-color:var(--ember);color:var(--carbon)}
+.eq .btn--sm{padding:9px 14px}
+.eq .ok{background:var(--basalt);border-left-color:var(--ember);border-radius:10px;color:var(--linen)}
+.eq .err{background:#2E1F1C;border-left-color:#D9725F;color:#F2D6CF;border-radius:10px}
+.eq .soutien{background:var(--basalt);border-left:3px solid var(--copper);padding:12px 16px;border-radius:10px}
+.eq table{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px;border-collapse:separate;border-spacing:0;overflow:hidden}
+.eq th,.eq td{border-bottom:1px solid var(--ligne);color:var(--linen)}
+.eq th{color:var(--sand);background:#241F1C;font-weight:500}
+.eq tr:last-child>td{border-bottom:0}
+.eq tbody tr:hover>td{background:#302A26}
+.eq .pill{background:#241F1C;border-color:#4A413B;color:var(--sand);border-radius:999px;padding:4px 12px}
+.eq .pill--e{border-color:var(--ember);color:#E0A47F}
+.eq .stat{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px}
+.eq .stat b{color:var(--linen)}
+.eq .strip a{background:var(--basalt);border-color:var(--ligne);color:var(--sand);border-radius:10px}
+.eq .strip a.cur{background:var(--ember);color:var(--carbon);border-color:var(--ember)}
+.eq .strip a.warn{border-color:var(--ember)}
+.eq .strip a.debut{border-left:3px solid var(--copper)}
+.eq .filtres a{background:var(--basalt);border-color:var(--ligne);color:var(--sand);border-radius:999px}
+.eq .filtres a.on{background:var(--ember);color:var(--carbon);border-color:var(--ember)}
+.eq .st{border-radius:999px;background:#241F1C;border-color:#4A413B;color:var(--sand)}
+.eq .st--a_reserver{border-color:var(--ember);color:#E0A47F;background:#2E231C}
+.eq .st--reserve{border-color:#5E8A6B;color:#A9D3B4;background:#1E2A22}
+.eq .st--rabais{border-color:#8E7BB0;color:#CFC2E6;background:#25202E}
+.eq .st--expire,.eq .st--annule{color:var(--stone);background:#241F1C}
+.eq details.gerer summary,.eq details summary{color:var(--sand)}
+.eq .day{background:var(--basalt);border-color:var(--ligne);border-radius:10px}
+.eq .day.full{background:#241F1C;color:var(--stone)}
+.eq button.day{color:var(--linen)}
+.eq .nova-a{background:#241F1C;border-left-color:var(--ember);border-radius:8px}
+.eq .th-m{color:var(--stone)}
+.eq .th-sel.change{border-color:var(--ember)}
+.eq .sauver-barre{background:var(--basalt);border-color:var(--ligne);border-top-color:var(--ember);box-shadow:0 -10px 26px rgba(0,0,0,.35)}
+.eq .sauver-barre.change{border-top-color:var(--linen)}
+/* Calendrier, soins nocturnes, indicateurs rapides */
+.eq .cal-h{color:var(--sand)}
+.eq .cal-d{background:var(--basalt);border-color:var(--ligne);color:var(--linen)}
+.eq .cal-d:hover{border-color:var(--ember)}
+.eq .cal-d.ferme{background:#211C19;color:var(--stone)}
+.eq .cal-c{background:#3A322C;color:var(--linen)}
+.eq .cal-c.plein{background:var(--ember);color:var(--carbon)}
+.eq .cal-nuit{color:var(--sand)}
+.eq .dot{border-color:var(--sand)}
+.eq .dot.on{background:var(--ember);border-color:var(--ember)}
+.eq .cal-s,.eq .cal-dep{color:var(--stone)}
+.eq .noc{background:var(--basalt);border-color:var(--ligne)}
+.eq .noc table{border:0;border-radius:0}
+.eq .noc th,.eq .noc td{border-color:var(--ligne)}
+.eq .noc th:first-child,.eq .noc td:first-child{background:var(--basalt)}
+.eq .noc td.pris{background:#4A3121}
+.eq .noc td.pris a{color:var(--linen)}
+.eq .noc td.ferme{background:#211C19}
+.eq .kpi{background:var(--basalt);border-color:var(--ligne);border-radius:14px}
+.eq .kpi b{color:var(--linen)}
+.eq .cr-g iframe{border-color:var(--ligne);border-radius:12px;background:#fff}
+.eq .ak,.eq .jr{border:1px solid var(--ligne)}
+`;
+// Onglet actif dans le menu
+const JS_NAV = `<script>(function(){var p=location.pathname,best=null;document.querySelectorAll('.top nav a').forEach(function(a){var h=a.getAttribute('href');if(h&&(p===h||p.indexOf(h+'/')===0)&&(!best||h.length>best.getAttribute('href').length))best=a;});if(best)best.classList.add('on');})();</script>`;
 // Avis « Nouvelle réservation » dans le tableau : vérifie chaque minute, retient la dernière vue dans ce navigateur
 // Après un enregistrement, revenir au même endroit dans la page (au lieu du haut), et montrer le message en bas
 const JS_POSITION = `<script>(function(){try{var k='ak_pos_'+location.pathname;document.addEventListener('submit',function(e){if(e.target&&e.target.method&&e.target.method.toLowerCase()==='post')sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,t:Date.now()}));},true);
@@ -193,7 +279,7 @@ ${steps}<main class="wrap">${body}</main>
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Ankhora</title><meta name="robots" content="noindex">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,400&display=swap">
-<style>${CSS}${equipe ? CSS_AVIS : ''}</style></head><body><header class="top"><b>Ankhora</b>${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION : ''}</body></html>`;
+<style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : '<b>Ankhora</b>'}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
 }
 
 module.exports = { esc, page, photo, photoEtat };

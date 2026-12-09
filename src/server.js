@@ -577,8 +577,8 @@ function createApp(db) {
     const manque = ST.novaManquantes(db, auj).filter((r) => r.date < auj || tard);
     if (!manque.length) return '';
     return `<style>.nova-pop{position:fixed;inset:0;background:rgba(26,23,20,.82);z-index:9999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:5vh 16px}
-      .nova-pop__in{background:#fff;color:#1A1714;border-radius:14px;max-width:640px;width:100%;padding:26px 24px;border-top:4px solid #C57B4E}
-      .nova-pop h2{margin:0 0 6px}.nova-pop .cli{border-top:1px solid #ECE4D7;padding:14px 0}</style>
+      .nova-pop__in{background:#2C2724;color:#ECE4D7;border:1px solid #3A332E;border-radius:14px;max-width:640px;width:100%;padding:26px 24px;border-top:4px solid #C57B4E}
+      .nova-pop h2{margin:0 0 6px}.nova-pop .cli{border-top:1px solid #3A332E;padding:14px 0}</style>
       <div class="nova-pop" role="dialog" aria-modal="true" aria-labelledby="nova-t"><div class="nova-pop__in">
       <p class="lbl">Immersion</p><h2 id="nova-t">Les stations NOVA ne sont pas saisies</h2>
       <p>Avant de continuer, inscrivez les 2 stations NOVA choisies par ${manque.length > 1 ? 'ces clients' : 'ce client'}. Elles servent au compte des technologies du mois.</p>
@@ -669,19 +669,19 @@ function createApp(db) {
   };
 
   function svgMois(serie) {
-    const W = 760; const H = 260; const m = { t: 14, r: 8, b: 44, l: 64 };
-    const max = Math.max(1, ...serie.map((r) => r.ventes + (r.enLigne || 0)));
-    const pas = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / pas) * pas;
+    const W = 760; const H = 270; const m = { t: 30, r: 8, b: 30, l: 8 };
+    const max = Math.max(1, ...serie.map((r) => r.ventes + Math.max(0, r.enLigne || 0)));
     const bw = (W - m.l - m.r) / serie.length;
-    const y = (v) => H - m.b - v / top * (H - m.t - m.b);
-    const COURT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+    const y = (v) => H - m.b - v / max * (H - m.t - m.b);
+    const COURT = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
     return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Ventes nettes par mois">
-      ${[0, 0.25, 0.5, 0.75, 1].map((f) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(top * f)}" y2="${y(top * f)}" stroke="#2f2925"/><text x="${m.l - 8}" y="${y(top * f) + 4}" text-anchor="end" fill="#7A716A" font-size="11">${esc(money(top * f))}</text>`).join('')}
-      ${serie.map((r, i) => { const x = m.l + i * bw + bw * 0.15; const w = bw * 0.7; const mo = Number(r.mois.slice(4)); const lab = COURT[mo - 1] + (mo === 1 || i === 0 ? ' ' + r.mois.slice(2, 4) : '');
-        const el = r.enLigne || 0;
-        return `<rect x="${x.toFixed(1)}" y="${y(r.ventes).toFixed(1)}" width="${w.toFixed(1)}" height="${(H - m.b - y(r.ventes)).toFixed(1)}" rx="2" fill="${r.source === 'rapport' ? '#C57B4E' : '#7A716A'}"><title>${esc(r.libelle || r.mois)} · sur place : ${esc(money(r.ventes))}</title></rect>
-        ${el ? `<rect x="${x.toFixed(1)}" y="${y(r.ventes + el).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(r.ventes) - y(r.ventes + el)).toFixed(1)}" rx="2" fill="#C9BBA8"><title>${esc(r.libelle || r.mois)} · en ligne : ${esc(money(el))} · total ${esc(money(r.ventes + el))}</title></rect>` : ''}
-        <text x="${(x + w / 2).toFixed(1)}" y="${H - m.b + 16}" text-anchor="middle" fill="#7A716A" font-size="10">${esc(lab)}</text>`; }).join('')}</svg>`;
+      <line x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}" stroke="#3a332e"/>
+      ${serie.map((r, i) => { const w = Math.min(90, bw * 0.56); const x = m.l + i * bw + (bw - w) / 2; const mo = Number(r.mois.slice(4)); const lab = COURT[mo - 1] + (mo === 1 ? ' ' + r.mois.slice(0, 4) : '');
+        const el = Math.max(0, r.enLigne || 0); const tot = r.ventes + el;
+        return `<rect x="${x.toFixed(1)}" y="${y(r.ventes).toFixed(1)}" width="${w.toFixed(1)}" height="${(H - m.b - y(r.ventes)).toFixed(1)}" rx="3" fill="#C57B4E"><title>${esc(r.libelle || r.mois)} · sur place : ${esc(money(r.ventes))}</title></rect>
+        ${el ? `<rect x="${x.toFixed(1)}" y="${y(tot).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(r.ventes) - y(tot)).toFixed(1)}" rx="3" fill="#C9BBA8"><title>${esc(r.libelle || r.mois)} · en ligne : ${esc(money(el))}</title></rect>` : ''}
+        <text x="${(x + w / 2).toFixed(1)}" y="${(y(tot) - 9).toFixed(1)}" text-anchor="middle" fill="#ECE4D7" font-size="13" font-family="Source Serif 4, Georgia, serif">${esc(money(tot))}</text>
+        <text x="${(x + w / 2).toFixed(1)}" y="${H - m.b + 18}" text-anchor="middle" fill="#9C9187" font-size="12">${esc(lab)}</text>`; }).join('')}</svg>`;
   }
 
   function pageIndicateurs(q, moi) {
@@ -705,9 +705,10 @@ function createApp(db) {
     const cliC = somme(jc, 'clients'); const cliP = somme(jp, 'clients');
     const cumul = (rows, du) => { let s = 0; return rows.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => { s += r.ventes; return { jour: nbJours(du, r.date), v: s }; }); };
     const nbJ = Math.max(nbJours(P.du, P.auAffiche), nbJours(P.pdu, P.pau));
-    const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes) : [];
+    const DEBUT = '202608'; // août 2026 : avant, les ventes Square mêlent Carbon Living et Ankhora
+    const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes && r.mois >= DEBUT) : [];
     const enLigne = {}; const enLigneDetail = {};
-    if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); } }
+    if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k && k >= DEBUT) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); } }
     const remplace = Object.fromEntries(hist.filter((h) => h.remplace).map((h) => [h.mois, h.ventes]));
     const mens = F && Array.isArray(F.mensuel) ? F.mensuel.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, clients: nombre(r.clients), soins: nombre(r.soins), ventes: nombre(r.ventes_nettes), carbon: nombre(r.carbon), ankhora: nombre(r.ankhora), soins_bio: nombre(r.soins_bio), salaires: nombre(r.salaires_soins), commissions: nombre(r.commissions), pourboires: nombre(r.pourboires_verses), total: nombre(r.total_paye) })).filter((r) => r.mois).map((r) => (remplace[r.mois] != null && r.ventes ? { ...r, ventesRapport: r.ventes, ventes: remplace[r.mois], square: true } : r)) : [];
     const moisDe = (du, au) => { const out = []; for (let m = du.slice(0, 7); m <= au.slice(0, 7); m = L.addDays(m + '-28', 5).slice(0, 7)) out.push(m.replace('-', '')); return out; };
@@ -888,13 +889,13 @@ function createApp(db) {
           <tr class="tot"><td>Total</td><td></td>${['salaire', 'soins', 'ajustement', 'commission', 'pourboires', 'total'].map((k) => `<td>${money2(paie.reduce((s, r) => s + r[k], 0))}</td>`).join('')}</tr></tbody></table></div>
           <p class="note">Mélanie : salaire fixe de 2 000 $ par mois (ses soins sont inclus) et 15 % des ventes Carbon. 2e à l’accueil : 18 $/h, max 125 $ par jour. Soins payés à la massothérapeute : 55 $ (45 min), 110 $ crânio 90, 100 $ neuro 90.</p>` : ''}
         ${serie.length > 1 ? `<h3 class="serif">La progression, mois après mois</h3>
-        <div class="legend"><span><i style="background:#C57B4E"></i>Sur place · rapport de gestion</span><span><i style="background:#7A716A"></i>Sur place · calculé dans Square</span><span><i style="background:#C9BBA8"></i>En ligne · promos et parcours prépayés (Shopify Carbon Living)</span></div>
+        <div class="legend"><span><i style="background:#C57B4E"></i>Ventes sur place</span><span><i style="background:#C9BBA8"></i>Ventes en ligne · promos et parcours prépayés</span></div>
         ${svgMois(serie)}` : ''}
         ${mens.some((r) => r.ventes) ? `<h3 class="serif">Mois par mois</h3>
         <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Ventes sur place</th><th>En ligne (promos)</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Ventes / client</th><th>Total payé</th><th>Paie / ventes</th></tr></thead><tbody>
           ${hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).sort((a, b) => (a.mois < b.mois ? -1 : 1)).map((h) => `<tr><td>${esc(h.libelle || h.mois)} <span class="cmp">(Square)</span></td><td class="zero">—</td><td class="zero">—</td><td>${money(h.ventes)}</td><td>${enLigne[h.mois] ? money(enLigne[h.mois]) : '—'}</td><td><b>${money(h.ventes + (enLigne[h.mois] || 0))}</b></td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td></tr>`).join('')}
           ${mens.filter((r) => r.ventes).map((r) => `<tr><td>${esc(r.libelle || r.mois)}${r.mois === auj.slice(0, 7).replace('-', '') ? ' <span class="cmp">(à date)</span>' : ''}</td><td>${nb(r.clients)}</td><td>${nb(r.soins)}</td><td>${money(r.ventes)}${r.square ? ' <span class="cmp">(Square)</span>' : ''}</td><td>${enLigne[r.mois] ? money(enLigne[r.mois]) : '—'}</td><td><b>${money(r.ventes + (enLigne[r.mois] || 0))}</b></td><td>${money(r.carbon)}</td><td>${money(r.ankhora)}</td><td>${money(r.soins_bio)}</td><td>${r.clients ? money(r.ventes / r.clients) : '—'}</td><td>${money(r.total)}</td><td>${pct(masse([r]))}</td></tr>`).join('')}
-        </tbody></table></div><p class="note">Le rapport de gestion commence en septembre 2026. Les mois d’avant (depuis août 2025) viennent de l’historique Square : ventes nettes avant taxes, sans pourboires, sans clients ni paie. Septembre 2026 utilise le calcul Square (14 604 $ au lieu des 11 393 $ du relevé) ; ses salaires sont incomplets, donc son pourcentage de paie est trop bas. « En ligne » : promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente (prépayés, visites plus tard). Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
+        </tbody></table></div><p class="note">Depuis août 2026. Août vient de Square, sans les produits Carbon ni les montants libres sans nom (qui mêlaient Carbon Living et Ankhora) ; il n’a pas de clients ni de paie. Septembre utilise le calcul Square. « En ligne » : promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente. Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
       </section>` : ''}
 
       <section>
@@ -1107,12 +1108,41 @@ function createApp(db) {
       <script>(function(){var p=document.getElementById('${id}-p'),e=document.getElementById('${id}-e'),r=document.getElementById('${id}-r'),A=${JSON.stringify(nouv)};function m(){var oblig=A.indexOf(p.value)>=0;e.required=oblig;r.textContent=oblig?'(obligatoire)':'';}p.addEventListener('change',m);m();})();</script>`;
   }
 
+  // ---------- Journée : fiche du jour (fond noir, marque Ankhora) ----------
+  // Ce que la personne vient vivre, écrit en toutes lettres
+  const VISITE = {
+    decouverte: 'Une station', exploration: 'Deux stations', signature: 'Journée complète · 4 stations',
+    immersion: 'Journée complète et soin nocturne · 4 stations + 2 NOVA', vip: 'Une journée et demie · soin nocturne',
+  };
+  function visite(r, achat) {
+    const h = r.produit;
+    let prof = ST.PROFONDEUR[h] || null;
+    // Ancien forfait ou achat mal reconnu : on cherche la profondeur dans le nom du produit et dans l'achat
+    if (!prof) {
+      const t = `${r.produit_nom || ''} ${achat || ''}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      for (const [re, p] of [[/immersion/, 'immersion'], [/\bvip\b/, 'vip'], [/signature/, 'signature'], [/exploration/, 'exploration'], [/decouverte/, 'decouverte']]) if (re.test(t)) { prof = p; break; }
+    }
+    if (prof) {
+      const st = ST.fixes(ST.PROFONDEUR[h] ? h : Object.keys(ST.PROFONDEUR).find((k) => ST.PROFONDEUR[k] === prof), r.etat);
+      return { type: VISITE[prof], titre: ST.NOM_PROF[prof], stations: st ? st.map((k) => ST.ST[k]) : null, ancien: !ST.PROFONDEUR[h] ? r.produit_nom : null };
+    }
+    if (h === 'soin-seul' || h === 'ankhora-soin') return { type: 'Soin seulement', titre: 'Soin', stations: null };
+    if (h === 'nuit-seule') return { type: 'Soin nocturne seulement', titre: 'Soin nocturne', stations: null };
+    if (h === 'carte-cadeau') return { type: 'Carte cadeau', titre: 'Carte cadeau', stations: null };
+    if (h === 'ankhora-momentum') return { type: 'Visite', titre: 'Momentum', stations: null };
+    if (h === 'ankhora-living') return { type: 'Visite', titre: 'Living', stations: null };
+    const code = ST.codeAncien(h, r.produit_nom);
+    const a = code && ST.ANCIENS[code];
+    const st = a && a.st ? Object.keys(a.st).map((k) => ST.ST[k]) : null;
+    return { type: 'Ancien forfait', titre: r.produit_nom, stations: st, surPlace: !!(a && a.surPlace) };
+  }
+
   function pageJournee(date, msg, err) {
     const j = L.journee(db, date);
     const s = settings(db);
     // 6 mois de journées à faire défiler sur le côté (au moins jusqu'à la date choisie)
-    const nbJours = Math.max(184, s.horizon_jours + 1, Math.round((Date.parse(date) - Date.parse(L.today())) / 864e5) + 8);
-    const strip = Array.from({ length: nbJours }, (_, i) => L.addDays(L.today(), i)).map((d) => {
+    const nbJ = Math.max(184, s.horizon_jours + 1, Math.round((Date.parse(date) - Date.parse(L.today())) / 864e5) + 8);
+    const strip = Array.from({ length: nbJ }, (_, i) => L.addDays(L.today(), i)).map((d) => {
       const n = L.occupation(db, d);
       const bloque = L.jour(db, d).bloque;
       const ouvert = s.jours_ouverts.includes(L.weekday(d)) && !bloque;
@@ -1120,38 +1150,176 @@ function createApp(db) {
       return `<a href="/equipe?date=${d}" class="${d === date ? 'cur' : ''} ${n > s.places_par_jour ? 'warn' : ''} ${d.endsWith('-01') ? 'debut' : ''}">${mois}${L.JOURS[L.weekday(d)].slice(0, 3)} ${Number(d.slice(8))}<br>${ouvert ? `${n}/${s.places_par_jour}` : bloque ? 'bloqué' : 'fermé'}${n && !ouvert ? ` · ${n}` : ''}</a>`;
     }).join('');
     const enc = j.encadrement;
-    const rows = j.rows.map((r) => `<tr>
-      <td><b>${esc(r.nom)}</b>${r.personnes > 1 ? ` <span class="pill">${r.personnes} pers.</span>` : ''}<br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
-      <td>${esc(r.produit_nom)}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${blocNova(r, '/equipe?date=' + date)}${R.deReservation(db, r.id).map((x) => `<br><span class="pill">${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}</span>`).join('')}</td>
-      <td>${r.plage ? `<span class="pill">${esc(r.plage)}</span>` : ''}${r.espace_nom ? `<span class="pill pill--e">${esc(r.espace_nom)}</span>` : ''}${r.compte_place ? '' : '<span class="pill">hors des places</span>'}${r.hors_capacite ? '<span class="pill pill--e">ajout manuel</span>' : ''}</td>
-      <td>${esc(r.commande || '')}<br><span class="muted">${r.source === 'client' ? 'en ligne' : 'équipe'}</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
-      <td><a class="btn btn--line btn--sm" href="/equipe/modifier?id=${r.id}">Modifier</a> ${r.courriel ? `<form style="display:inline" method="post" action="/equipe/confirmation"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="btn btn--line btn--sm" title="${r.confirmation_le ? 'Déjà envoyée le ' + esc(heureLocale(r.confirmation_le)) : 'Pas encore envoyée'}">${r.confirmation_le ? 'Renvoyer la confirmation' : 'Envoyer la confirmation'}</button></form> ` : ''}<form style="display:inline" method="post" action="/equipe/annuler" onsubmit="return confirm('Annuler cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="btn btn--line btn--sm">Annuler</button></form></td></tr>`).join('');
+    const soins = S.duJour(db, date);
+    const plat = (x) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+    const achatDe = db.prepare('SELECT libelle FROM achats WHERE ligne_id = ? ORDER BY id LIMIT 1');
+    const utilises = new Set();
+    const soinsDe = (r) => soins.filter((so) => {
+      const ok = so.reservation_id === r.id || (!so.reservation_id && plat(so.client) === plat(r.nom));
+      if (ok) utilises.add(so.id);
+      return ok;
+    });
+    const btnConf = (r) => (r.courriel
+      ? `<form method="post" action="/equipe/confirmation"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb" title="${r.confirmation_le ? 'Déjà envoyée le ' + esc(heureLocale(r.confirmation_le)) : 'Pas encore envoyée'}">${r.confirmation_le ? 'Renvoyer la confirmation' : 'Envoyer la confirmation'}</button></form>`
+      : '<span class="jb jb--off" title="Aucun courriel au dossier">Pas de courriel</span>');
+    const fiches = j.rows.map((r) => {
+      const achat = r.ligne_id ? (achatDe.get(r.ligne_id) || {}).libelle : null;
+      const v = visite(r, achat);
+      const sos = soinsDe(r);
+      const repas = R.deReservation(db, r.id);
+      const etatManque = ST.PROFONDEUR[r.produit] && !r.etat;
+      const details = [
+        v.stations ? `<li><span>Stations</span><div class="jst">${v.stations.map((x) => `<i>${esc(x)}</i>`).join('')}</div></li>` : v.surPlace ? '<li><span>Stations</span><div>choisies sur place</div></li>' : '',
+        sos.length ? `<li><span>Soin${sos.length > 1 ? 's' : ''}</span><div>${sos.map((so) => `${esc(so.type)} ${so.duree} min${so.heure ? ' · ' + esc(so.heure) : ''} · ${so.therapeute ? esc(so.therapeute) : '<em class="jw">thérapeute à assigner</em>'}`).join('<br>')}</div></li>` : '',
+        r.espace_nom ? `<li><span>Soin nocturne</span><div>${esc(r.espace_nom)} · départ le lendemain à ${esc(s.heure_depart_immersion)}</div></li>` : '',
+        r.plage ? `<li><span>Moment</span><div>${esc(r.plage)}</div></li>` : '',
+        repas.length ? `<li><span>Repas</span><div>${repas.map((x) => `${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}`).join('<br>')}</div></li>` : '',
+        achat ? `<li><span>Achat</span><div>${esc(achat)}</div></li>` : '',
+      ].filter(Boolean).join('');
+      return `<article class="jc">
+        <div class="jc-qui">
+          <h3>${esc(r.nom)}</h3>
+          ${r.personnes > 1 ? `<p class="jn">${r.personnes} personnes</p>` : ''}
+          ${r.courriel ? `<p class="jco"><a href="mailto:${esc(r.courriel)}">${esc(r.courriel)}</a></p>` : ''}
+          ${r.telephone ? `<p class="jco"><a href="tel:${esc(String(r.telephone).replace(/[^\d+]/g, ''))}">${esc(r.telephone)}</a></p>` : ''}
+          ${!r.courriel && !r.telephone ? '<p class="jco jw">Aucun courriel ni téléphone</p>' : ''}
+        </div>
+        <div class="jc-quoi">
+          <p class="jtype">${esc(v.type)}${r.compte_place ? '' : ' · ne prend pas de place'}${r.hors_capacite ? ' · ajout manuel' : ''}</p>
+          <p class="jparc"><b>${esc(v.titre)}</b>${r.etat ? `<span class="jsep">·</span>${esc(r.etat)}` : etatManque ? '<span class="jsep">·</span><em class="jw">état à choisir</em>' : ''}</p>
+          ${v.ancien ? `<p class="jco">Ancien forfait : ${esc(v.ancien)}</p>` : ''}
+          ${details ? `<ul class="jd">${details}</ul>` : ''}
+          ${blocNova(r, '/equipe?date=' + date)}
+        </div>
+        <div class="jc-res">
+          <dl>
+            <div><dt>Commande</dt><dd>${esc(r.commande || '—')}</dd></div>
+            <div><dt>Réservée</dt><dd>${r.source === 'client' ? 'en ligne, par le client' : 'par l’équipe'}</dd></div>
+            <div><dt>Confirmation</dt><dd>${!r.courriel ? 'aucun courriel' : r.confirmation_le ? `envoyée le ${esc(heureLocale(r.confirmation_le))}` : '<em class="jw">pas encore envoyée</em>'}</dd></div>
+            ${r.note ? `<div><dt>Note</dt><dd>${esc(r.note)}</dd></div>` : ''}
+          </dl>
+          <div class="jact">
+            <a class="jb" href="/equipe/modifier?id=${r.id}">Modifier</a>
+            ${btnConf(r)}
+            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Annuler cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb">Annuler</button></form>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+    // Soins de personnes qui n'ont pas de réservation ce jour-là (ajoutés sur place)
+    const seuls = soins.filter((so) => !utilises.has(so.id));
+    const parClient = {};
+    for (const so of seuls) (parClient[plat(so.client)] = parClient[plat(so.client)] || { nom: so.client, soins: [] }).soins.push(so);
+    const sansResa = Object.values(parClient);
+    const fichesSoins = sansResa.map((c) => `<article class="jc jc--soin">
+        <div class="jc-qui"><h3>${esc(c.nom)}</h3><p class="jco">Pas de réservation à son nom ce jour-là</p></div>
+        <div class="jc-quoi"><p class="jtype">Soin seulement · ne prend pas de place</p>
+          <ul class="jd"><li><span>Soin${c.soins.length > 1 ? 's' : ''}</span><div>${c.soins.map((so) => `${esc(so.type)} ${so.duree} min${so.heure ? ' · ' + esc(so.heure) : ''} · ${so.therapeute ? esc(so.therapeute) : '<em class="jw">thérapeute à assigner</em>'}${so.commande ? ' · ' + esc(so.commande) : ''}`).join('<br>')}</div></li></ul></div>
+        <div class="jc-res"><div class="jact jact--1"><a class="jb" href="/equipe/soins?du=${date}">Voir dans Soins</a></div></div>
+      </article>`).join('');
     const produits = db.prepare('SELECT * FROM produits ORDER BY rowid').all();
     const esp = L.espaces(db);
-    return page('Journée', `
-      <p class="lbl">Tableau de gestion</p><h1>${esc(L.longDate(date))}</h1>
+    const horsPlaces = j.rows.filter((r) => !r.compte_place).reduce((t, r) => t + (r.personnes || 1), 0) + sansResa.length;
+    const nuits = j.rows.filter((r) => r.espace_nom).length;
+    return page('Journée', `<style>
+      main.wrap{max-width:1200px}
+      .jr{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copper:#B07A55;--stone:#8E847C;--sand:#C9BBA8;--ligne:#3A332E;background:var(--carbon);color:var(--linen);border-radius:16px;padding:clamp(18px,3.5vw,40px);margin:0 calc(-1 * clamp(0px,2vw,24px))}
+      .jr a{color:var(--linen)}
+      .jr h1,.jr h2,.jr h3{color:var(--linen);font-family:'Source Serif 4',Georgia,serif;font-weight:400}
+      .jr h1{font-size:clamp(32px,5vw,48px);margin:0 0 6px}
+      .jr h2{font-size:26px;margin:40px 0 4px}
+      .jr .lbl{color:var(--sand);letter-spacing:.24em}
+      .jr .muted{color:var(--stone)}
+      .jr .card{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px;padding:20px 22px}
+      .jr label{color:var(--sand);font-weight:400;font-size:12px;letter-spacing:.12em;text-transform:uppercase}
+      .jr input,.jr select,.jr textarea{background:#221D1A;border:1px solid #4A413B;color:var(--linen);border-radius:10px;color-scheme:dark}
+      .jr input:focus,.jr select:focus{outline:none;border-color:var(--ember)}
+      .jr input[type=checkbox]{width:18px;height:18px;accent-color:var(--ember);vertical-align:-3px;margin-right:8px}
+      .jr label:has(input[type=checkbox]){text-transform:none;letter-spacing:0;font-size:15px;color:var(--linen)}
+      .jr .btn{background:var(--ember);border-color:var(--ember);color:var(--carbon);border-radius:999px}
+      .jr .btn--line{background:transparent;color:var(--linen);border-color:var(--copper)}
+      .jr .btn--sm{padding:9px 14px}
+      .jr .pill{background:#241F1C;border:1px solid #4A413B;color:var(--sand);border-radius:999px;padding:4px 12px}
+      .jr .pill--e{border-color:var(--ember);color:#E0A47F}
+      .jr .ok{background:var(--basalt);border-left-color:var(--ember);border-radius:10px}
+      .jr .err{background:#2E1F1C;border-left-color:#D9725F;color:#F2D6CF;border-radius:10px}
+      .jr .strip a{background:var(--basalt);border:1px solid var(--ligne);color:var(--sand);border-radius:10px}
+      .jr .strip a.cur{background:var(--ember);color:var(--carbon);border-color:var(--ember)}
+      .jr .strip a.warn{border-color:var(--ember)}
+      .jr .strip a.debut{border-left:3px solid var(--copper)}
+      .jr .stats{gap:14px}
+      .jr .stat{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px;padding:18px 20px}
+      .jr .stat .lbl{font-size:11px}
+      .jr .stat b{color:var(--linen);font-size:36px;line-height:1.1;margin:6px 0 4px}
+      .jr .stat .muted{font-size:13px}
+      .jr .stat--fort{border-color:var(--copper)}
+      .jr .nova-a{background:#241F1C;border-left-color:var(--ember);border-radius:8px;color:var(--linen);margin-top:12px}
+      .jr details summary{color:var(--sand)}
+      .jr .rule{height:1px;background:linear-gradient(90deg,var(--copper),transparent);border:0;margin:22px 0}
+      .jl{display:flex;flex-direction:column;gap:14px;margin-top:16px}
+      .jc{display:grid;grid-template-columns:minmax(190px,1fr) minmax(280px,1.7fr) minmax(250px,1.2fr);gap:28px;background:var(--basalt);border:1px solid var(--ligne);border-left:3px solid var(--ember);border-radius:14px;padding:22px 24px}
+      .jc--soin{border-left-color:var(--stone)}
+      .jc h3{font-size:24px;margin:0 0 6px;line-height:1.15}
+      .jn{display:inline-block;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--ember);margin:0 0 8px}
+      .jco{margin:2px 0;font-size:14px;color:var(--sand);word-break:break-word}
+      .jco a{color:var(--sand);text-decoration:none}.jco a:hover{color:var(--linen);text-decoration:underline}
+      .jtype{font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--copper);margin:2px 0 8px;font-weight:600}
+      .jparc{font-family:'Source Serif 4',Georgia,serif;font-size:22px;line-height:1.25;margin:0 0 12px;color:var(--linen)}
+      .jparc b{font-weight:400;color:var(--ember)}
+      .jsep{color:var(--stone);margin:0 10px}
+      .jw{font-style:normal;color:#E0A47F}
+      .jd{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+      .jd li{display:grid;grid-template-columns:104px 1fr;gap:12px;font-size:15px;line-height:1.45;color:var(--linen)}
+      .jd li>span{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--stone);padding-top:3px}
+      .jst{display:flex;flex-wrap:wrap;gap:6px}
+      .jst i{font-style:normal;font-size:13px;padding:3px 11px;border-radius:999px;border:1px solid #4A413B;background:#241F1C;color:var(--linen)}
+      .jc-res{display:flex;flex-direction:column;justify-content:space-between;gap:16px}
+      .jc-res dl{margin:0;display:flex;flex-direction:column;gap:8px}
+      .jc-res dl div{display:grid;grid-template-columns:104px 1fr;gap:12px;font-size:15px;line-height:1.45}
+      .jc-res dt{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--stone);padding-top:3px}
+      .jc-res dd{margin:0;color:var(--linen);word-break:break-word}
+      .jact{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+      .jact--1{grid-template-columns:1fr}
+      .jact form{margin:0;display:flex}
+      .jb{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:48px;padding:6px 10px;margin:0;border:1px solid var(--copper);border-radius:999px;background:transparent;color:var(--linen);font:600 11px/1.25 'Source Sans 3',Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
+      .jr a.jb{color:var(--linen)}
+      .jb:hover{background:var(--ember);border-color:var(--ember);color:var(--carbon)}.jr a.jb:hover{color:var(--carbon)}
+      .jb--off{border-color:#4A413B;color:var(--stone);cursor:default}.jb--off:hover{background:transparent;color:var(--stone);border-color:#4A413B}
+      .jvide{background:var(--basalt);border:1px dashed #4A413B;border-radius:14px;padding:22px;color:var(--sand);margin-top:16px}
+      @media (max-width:980px){.jc{grid-template-columns:1fr 1fr}.jc-res{grid-column:1 / -1}}
+      @media (max-width:640px){.jr .stats{grid-template-columns:1fr 1fr;gap:10px}.jr .stat{padding:14px}.jr .stat b{font-size:28px}.jc{grid-template-columns:1fr;gap:18px;padding:18px}.jd li,.jc-res dl div{grid-template-columns:92px 1fr}.jact{grid-template-columns:1fr}}
+    </style>
+    <div class="jr">
+      <p class="lbl">Fiche de la journée</p><h1>${esc(L.longDate(date))}</h1>
       ${msg ? `<p class="ok">${esc(msg)}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
       <div class="strip" id="strip">${strip}</div>
       <script>(function(){var s=document.getElementById('strip'),c=s&&s.querySelector('.cur');if(c)s.scrollLeft=c.offsetLeft-s.offsetLeft-40;})();</script>
-      <form method="post" action="/equipe/jour" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
-        <input type="hidden" name="date" value="${date}">
-        <div style="flex:1;min-width:220px"><label style="margin-top:0">Note du jour</label><input name="note" value="${esc(j.jour.note || '')}" placeholder="Ex. : formation, marché de Noël 15h"></div>
-        <label style="margin:0 0 12px;font-weight:400"><input type="checkbox" name="bloque" value="1" ${j.jour.bloque ? 'checked' : ''}>Bloquer cette journée (aucune réservation en ligne)</label>
-        <button class="btn btn--line" style="margin:0">Enregistrer</button>
-      </form>
       ${j.jour.bloque ? '<p class="err">Journée bloquée : les clients ne peuvent pas la choisir en ligne.</p>' : ''}
       <div class="stats">
-        <div class="stat"><span class="lbl">Personnes</span><b>${j.n} / ${j.places}</b></div>
+        <div class="stat stat--fort"><span class="lbl">Places prises</span><b>${j.n} / ${j.places}</b><span class="muted">${horsPlaces ? `+ ${horsPlaces} pour un soin ou une nuit seulement` : 'clients en parcours'}</span></div>
         <div class="stat"><span class="lbl">Encadrement</span><b>${enc.accueil} + ${enc.plancher}</b><span class="muted">accueil + plancher</span></div>
-        <div class="stat"><span class="lbl">Espaces de nuit</span><b>${j.rows.filter((r) => r.espace_nom).length} / ${esp.length}</b></div>
-        <div class="stat"><span class="lbl">Départs à ${esc(s.heure_depart_immersion)}</span><b>${j.departs.length}</b><span class="muted">${j.departs.map((d) => esc(d.nom)).join(', ')}</span></div>
+        <div class="stat"><span class="lbl">Soins</span><b>${soins.length}</b><span class="muted">${soins.filter((x) => !x.therapeute_id).length ? `${soins.filter((x) => !x.therapeute_id).length} à assigner` : 'bio-optimisation'}</span></div>
+        <div class="stat"><span class="lbl">Soins nocturnes</span><b>${nuits} / ${esp.length}</b><span class="muted">espaces pris ce soir</span></div>
+        <div class="stat"><span class="lbl">Départs à ${esc(s.heure_depart_immersion)}</span><b>${j.departs.length}</b><span class="muted">${j.departs.map((d) => esc(d.nom)).join(', ') || 'aucun'}</span></div>
       </div>
       ${j.n > j.places ? `<p class="err">Plus de ${j.places} personnes : prévoir ${enc.accueil} à l’accueil et ${enc.plancher} au plancher${enc.depasse ? ' (au-delà de la grille)' : ''}.</p>` : ''}
+
+      <h2>Qui vient aujourd’hui</h2>
+      <p class="muted">${j.rows.length ? `${j.rows.length} réservation${j.rows.length > 1 ? 's' : ''}${sansResa.length ? ` et ${sansResa.length} personne${sansResa.length > 1 ? 's' : ''} pour un soin seulement` : ''}, dans l’ordre où elles ont été prises.` : sansResa.length ? 'Aucune réservation de parcours, seulement des soins.' : ''}</p>
+      ${j.rows.length || sansResa.length ? `<div class="jl">${fiches}${fichesSoins}</div>` : '<p class="jvide">Aucune réservation ce jour-là.</p>'}
+
+      <hr class="rule">
       ${blocSoins(date)}
       ${blocRepas(date)}
-      ${j.rows.length ? `<table><tr><th>Client</th><th>Parcours</th><th>Espace</th><th>Commande</th><th></th></tr>${rows}</table>` : '<p class="card">Aucune réservation ce jour-là.</p>'}
-      <h2 style="margin-top:36px">Ajouter une réservation</h2>
-      <form method="post" action="/equipe/reserver" class="card">
+      <form method="post" action="/equipe/jour" class="card" style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap">
+        <input type="hidden" name="date" value="${date}">
+        <div style="flex:1;min-width:220px"><label style="margin-top:0">Note du jour</label><input name="note" value="${esc(j.jour.note || '')}" placeholder="Ex. : formation, marché de Noël 15h"></div>
+        <label style="margin:0 0 12px"><input type="checkbox" name="bloque" value="1" ${j.jour.bloque ? 'checked' : ''}>Bloquer cette journée (aucune réservation en ligne)</label>
+        <button class="btn btn--line" style="margin:0">Enregistrer</button>
+      </form>
+
+      <h2>Ajouter une réservation</h2>
+      <form method="post" action="/equipe/reserver" class="card" style="margin-top:14px">
         <div class="row2">
           <div><label>Date</label><input type="date" name="date" value="${date}" required></div>
           <div><label>Nom</label><input name="nom" required></div>
@@ -1168,7 +1336,8 @@ ${selPlage('')}
         <label><input type="checkbox" name="hors" value="1">Réserver même si la journée est complète ou fermée</label>
         <label><input type="checkbox" name="envoyer" value="1" checked>Envoyer la confirmation au client par courriel</label>
         <button class="btn">Ajouter</button>
-      </form>`, { equipe: true });
+      </form>
+    </div>`, { equipe: true });
   }
 
   // ---------- Soins ----------
