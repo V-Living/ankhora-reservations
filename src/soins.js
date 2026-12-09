@@ -21,6 +21,10 @@ function init(db) {
       note TEXT, commande TEXT, ligne_id TEXT, cle_import TEXT UNIQUE,
       statut TEXT NOT NULL DEFAULT 'confirme');
     CREATE INDEX IF NOT EXISTS idx_soins_date ON soins(date, statut);`);
+  // Vente du soin (Valérie, 9 déc. 2026) : 'ajout' = ajouté sur place, 'echange' = échangé contre une station du parcours (avec supplément)
+  try { db.exec('ALTER TABLE soins ADD COLUMN vente TEXT'); } catch (_) { /* existe déjà */ }
+  try { db.exec('ALTER TABLE soins ADD COLUMN supplement REAL'); } catch (_) { /* existe déjà */ }
+  try { db.exec('ALTER TABLE soins ADD COLUMN station_remplacee TEXT'); } catch (_) { /* existe déjà */ }
   // Disponibilités par demi-journée : ["2am", "4pm", ...] (0 = dimanche). Vide = on garde les jours entiers.
   try { db.exec('ALTER TABLE therapeutes ADD COLUMN creneaux TEXT'); } catch (_) { /* existe déjà */ }
   // Demi-journées « sur appel » (on l'appelle au besoin) et fréquence des fins de semaine (1 sur 2, 1 sur 3…)
@@ -62,10 +66,11 @@ function therapeutes(db, tous = false) {
 }
 
 function ajouter(db, s) {
-  const info = db.prepare(`INSERT INTO soins (reservation_id, date, heure, type, duree, client, therapeute_id, note, commande, ligne_id, cle_import)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+  const info = db.prepare(`INSERT INTO soins (reservation_id, date, heure, type, duree, client, therapeute_id, note, commande, ligne_id, cle_import, vente, supplement, station_remplacee)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     s.reservation_id || null, s.date, s.heure || null, s.type, Number(s.duree) || 45, s.client,
-    s.therapeute_id || null, s.note || null, s.commande || null, s.ligne_id || null, s.cle || null);
+    s.therapeute_id || null, s.note || null, s.commande || null, s.ligne_id || null, s.cle || null,
+    ['ajout', 'echange'].includes(s.vente) ? s.vente : null, s.supplement != null && s.supplement !== '' && isFinite(Number(s.supplement)) ? Number(s.supplement) : null, s.station_remplacee || null);
   return Number(info.lastInsertRowid);
 }
 
@@ -125,4 +130,11 @@ function depuisVariante(v) {
   return TYPES.includes(type) && DUREES.includes(duree) ? { type, duree } : null;
 }
 
-module.exports = { finDeSemaineOk, MOMENTS, TYPES, DUREES, init, therapeutes, ajouter, duJour, dispo, capaciteJour, assigner, annuler, suivreReservation, depuisVariante };
+// Prix des soins (décembre 2026) et rabais quand le soin remplace une station du parcours
+const PRIX = { cranio: { 45: 140, 90: 245 }, neuro: { 45: 125, 90: 210 } };
+const RABAIS_ECHANGE = { cranio: { 45: 20, 90: 50 }, neuro: { 45: 15, 90: 25 } };
+function prixVente(type, duree, vente) {
+  const k = /cr[aâ]nio/i.test(type) ? 'cranio' : 'neuro'; const d = Number(duree) >= 90 ? 90 : 45;
+  return PRIX[k][d] - (vente === 'echange' ? RABAIS_ECHANGE[k][d] : 0);
+}
+module.exports = { PRIX, RABAIS_ECHANGE, prixVente, finDeSemaineOk, MOMENTS, TYPES, DUREES, init, therapeutes, ajouter, duJour, dispo, capaciteJour, assigner, annuler, suivreReservation, depuisVariante };

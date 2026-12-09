@@ -86,7 +86,7 @@ const ACTIONS = {
   '/equipe/achats/modifier': 'Achat modifié', '/equipe/achats/regles': 'Règles des achats modifiées', '/equipe/achats/completer': 'Achat complété',
   '/equipe/achats/synchro': 'Synchronisation des achats', '/equipe/achats/importer': 'Import des achats', '/equipe/avis-test': 'Courriel d’essai',
   '/equipe/inventaire/reception': 'Inventaire : réception', '/equipe/inventaire/compte': 'Inventaire : compte', '/equipe/inventaire/plats': 'Inventaire : réglages des plats',
-  '/equipe/acces/ajouter': 'Accès ajouté', '/equipe/confirmation': 'Confirmation envoyée au client', '/equipe/courriels/modifier': 'Modèle de courriel modifié', '/equipe/indicateurs/maj': 'Indicateurs mis à jour', '/equipe/acces/modifier': 'Accès modifié', '/equipe/courriels': 'Courriel modifié',
+  '/equipe/acces/ajouter': 'Accès ajouté', '/equipe/confirmation': 'Confirmation envoyée au client', '/equipe/courriels/modifier': 'Modèle de courriel modifié', '/equipe/indicateurs/maj': 'Indicateurs mis à jour', '/equipe/stations': 'Stations NOVA saisies', '/equipe/capacites': 'Capacité modifiée', '/equipe/acces/modifier': 'Accès modifié', '/equipe/courriels': 'Courriel modifié',
 };
 // Champs résumés dans le journal (jamais de mot de passe)
 const CHAMPS = ['id', 'date', 'nom', 'commande', 'produit', 'etat', 'espace', 'personnes', 'type', 'duree', 'client', 'courriel', 'role', 'statut', 'bloque', 'note'];

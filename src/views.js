@@ -78,6 +78,7 @@ th{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--st);
 @media (max-width:700px){.th-jours{grid-template-columns:repeat(4,minmax(70px,1fr))}}
 .strip a.debut{border-left:3px solid var(--c)}
 .strip .mois{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.08em;opacity:.7}
+.nova-a{margin-top:6px;padding:8px 10px;border-left:3px solid #C57B4E;background:#FBF7F1}.nova-f{margin:6px 0 0}.nova-l{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px}.nova-l select{width:auto;min-width:150px;margin:0}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
 @media (max-width:640px){.row2{grid-template-columns:1fr}.wrap{padding:24px 16px 48px}.day{min-height:48px;padding:4px;font-size:13px}th,td{padding:8px}}
 `;
@@ -151,6 +152,9 @@ const CSS_AVIS = `
 @keyframes avis{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
 `;
 // Avis « Nouvelle réservation » dans le tableau : vérifie chaque minute, retient la dernière vue dans ce navigateur
+// Après un enregistrement, revenir au même endroit dans la page (au lieu du haut), et montrer le message en bas
+const JS_POSITION = `<script>(function(){try{var k='ak_pos_'+location.pathname;document.addEventListener('submit',function(e){if(e.target&&e.target.method&&e.target.method.toLowerCase()==='post')sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,t:Date.now()}));},true);
+var v=JSON.parse(sessionStorage.getItem(k)||'null');sessionStorage.removeItem(k);if(v&&Date.now()-v.t<120000){window.scrollTo(0,v.y);var ok=document.querySelector('main .ok,main .err');if(ok){var d=document.createElement('div');d.textContent=ok.textContent;d.setAttribute('role','status');d.style.cssText='position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#1A1714;color:#ECE4D7;padding:10px 18px;border-radius:999px;font-size:14px;z-index:9998;box-shadow:0 6px 20px rgba(0,0,0,.2)';document.body.appendChild(d);setTimeout(function(){d.remove();},3500);}}}catch(e){}})();</script>`;
 const JS_AVIS = `<div class="avis" id="avis" aria-live="polite"></div><script>(function(){
 var K='ak_avis_vu',titre=document.title,box=document.getElementById('avis');
 function lire(){try{return Number(localStorage.getItem(K))||0}catch(e){return 0}}
@@ -189,7 +193,7 @@ ${steps}<main class="wrap">${body}</main>
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Ankhora</title><meta name="robots" content="noindex">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,400&display=swap">
-<style>${CSS}${equipe ? CSS_AVIS : ''}</style></head><body><header class="top"><b>Ankhora</b>${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS : ''}</body></html>`;
+<style>${CSS}${equipe ? CSS_AVIS : ''}</style></head><body><header class="top"><b>Ankhora</b>${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION : ''}</body></html>`;
 }
 
 module.exports = { esc, page, photo, photoEtat };

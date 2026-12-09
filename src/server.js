@@ -16,6 +16,7 @@ const C = require('./courriels');
 const INV = require('./inventaire');
 const AC = require('./achats');
 const X = require('./xlsx');
+const ST = require('./stations');
 const ADDONS = { soin: 'ankhora-soin', nuit: 'ankhora-nuit' };
 // Empreinte de la clé du rapport (la clé elle-même n'est que dans la formule IMPORTDATA du Google Sheet)
 const CLE_RAPPORT_SHA256 = process.env.CLE_RAPPORT_SHA256 || '13cbd8309a3369b821a03621f32a9a7e396879feb52b4295b902f77b7527756a';
@@ -36,6 +37,7 @@ function createApp(db) {
   V.init(db);
   C.init(db);
   INV.init(db);
+  ST.init(db);
   // Commandes retrouvées, gardées 30 minutes le temps de réserver
   const sessions = new Map();
   const tries = new Map();
@@ -441,12 +443,13 @@ function createApp(db) {
   // Menu selon le rôle, et formulaires cachés pour le soutien
   function habiller(html, moi) {
     const admin = moi.role === 'admin';
-    const liens = `<a href="/equipe/indicateurs">Indicateurs</a><a href="/equipe/calendrier">Calendrier</a><a href="/equipe/inventaire">Inventaire</a><a href="/equipe/nocturnes">Soins nocturnes</a>` +
+    const liens = `<a href="/equipe/indicateurs">Indicateurs</a><a href="/equipe/calendrier">Calendrier</a><a href="/equipe/inventaire">Inventaire</a><a href="/equipe/parcours">Parcours</a><a href="/equipe/nocturnes">Soins nocturnes</a>` +
       (admin ? '' : '') ;
     html = html.replace('<nav><a href="/equipe">Journée</a>', `<nav>${liens}<a href="/equipe">Journée</a>`);
     if (!admin) html = html.replace('<a href="/equipe/reglages">Réglages</a>', '');
     else html = html.replace('<a href="/equipe/reglages">Réglages</a>', '<a href="/equipe/reglages">Réglages</a><a href="/equipe/courriels">Courriels</a><a href="/equipe/acces">Accès</a><a href="/equipe/journal">Journal</a>');
     html = html.replace('<a href="/equipe/deconnexion">Quitter</a>', `<span class="moi">${esc(moi.nom.split(' ')[0])} · ${esc(AU.ROLES[moi.role].nom)}</span><a href="/equipe/deconnexion">Quitter</a>`);
+    if (moi.role !== 'soutien') html = html.replace('</main>', '</main>' + popupNova());
     if (moi.role === 'soutien') html = html.replace('</head>', '<style>main form[method="post"],main form[method=post],.btn-action{display:none!important}</style></head>').replace('<main class="wrap">', '<main class="wrap"><p class="soutien">Accès soutien : vous voyez tout, sans pouvoir rien changer.</p>');
     return html;
   }
@@ -546,71 +549,363 @@ function createApp(db) {
         <button class="btn btn--line" name="faire" value="essai">M’envoyer un essai</button> <button class="btn btn--line" name="faire" value="origine" onclick="return confirm('Remettre le texte d’origine ?')">Texte d’origine</button></p>
       </div><div><p class="lbl">Aperçu (exemple)</p><iframe sandbox="" srcdoc="${esc(html)}" title="Aperçu du courriel"></iframe></div></div></form>`, { equipe: true });
   }
-  // ---------- Indicateurs : ventes Shopify (site et caisse) et activité du lieu ----------
-  const money = (n) => new Intl.NumberFormat('fr-CA', { style: 'currency', currency: 'CAD' }).format(Number(n) || 0);
-  function bornes(mois) {
-    const auj = L.today();
-    const m = /^\d{4}-\d{2}$/.test(mois || '') ? mois : auj.slice(0, 7);
-    const du = m + '-01';
-    const fin = L.addDays((Number(m.slice(5)) === 12 ? `${Number(m.slice(0, 4)) + 1}-01` : `${m.slice(0, 4)}-${String(Number(m.slice(5)) + 1).padStart(2, '0')}`) + '-01', -1);
-    const enCours = m === auj.slice(0, 7);
-    const au = enCours ? auj : fin;
-    const pm = L.addDays(du, -1).slice(0, 7);
-    const pdu = pm + '-01';
-    const pfin = L.addDays(du, -1);
-    const pau = enCours ? (pm + '-' + String(Math.min(Number(auj.slice(8)), Number(pfin.slice(8)))).padStart(2, '0')) : pfin;
-    return { m, du, au, pm, pdu, pau, enCours };
+  // ---------- Stations NOVA de l'Immersion (2 au choix par personne, saisies par l'accueil) ----------
+  function heureLocaleNum() {
+    return Number(new Intl.DateTimeFormat('en-CA', { timeZone: L.TZ, hour: '2-digit', hour12: false }).format(new Date())) % 24;
   }
+  function formNova(r, retour) {
+    const n = Math.max(1, r.personnes || 1);
+    const deja = ST.lireNova(r);
+    const opts = ST.PARCOURS[r.etat] ? ST.novaPossibles(r.etat) : ST.NOVA;
+    const sel = (nm, v) => `<select name="${nm}" required><option value="">Choisir…</option>${opts.map((k) => `<option value="${k}" ${v === k ? 'selected' : ''}>${esc(ST.ST[k])}</option>`).join('')}</select>`;
+    return `<form method="post" action="/equipe/stations" class="nova-f"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="retour" value="${esc(retour)}">
+      ${Array.from({ length: n }, (_, i) => `<div class="nova-l">${n > 1 ? `<span class="muted">Personne ${i + 1}</span>` : ''}${sel(`nova_${i}_a`, (deja[i] || [])[0])}${sel(`nova_${i}_b`, (deja[i] || [])[1])}</div>`).join('')}
+      <button class="btn btn--sm">Enregistrer les stations</button></form>`;
+  }
+  function blocNova(r, retour) {
+    if (!ST.estImmersion(r.produit)) return '';
+    if (ST.novaCompletes(r)) {
+      const v = ST.lireNova(r);
+      return `<br><span class="pill">NOVA : ${v.map((x) => x.map((k) => esc(ST.ST[k])).join(' + ')).join(' · ')}</span> <details style="display:inline"><summary class="muted" style="display:inline;cursor:pointer">changer</summary>${formNova(r, retour)}</details>`;
+    }
+    return `<div class="nova-a"><b>Stations NOVA à saisir</b> <span class="muted">(2 au choix${(r.personnes || 1) > 1 ? ' par personne' : ''})</span>${formNova(r, retour)}</div>`;
+  }
+  // Fenêtre qui bloque l'écran à partir de 14 h le jour même (et les jours passés) tant que les NOVA ne sont pas saisies
+  function popupNova() {
+    const auj = L.today();
+    const tard = heureLocaleNum() >= 14;
+    const manque = ST.novaManquantes(db, auj).filter((r) => r.date < auj || tard);
+    if (!manque.length) return '';
+    return `<style>.nova-pop{position:fixed;inset:0;background:rgba(26,23,20,.82);z-index:9999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:5vh 16px}
+      .nova-pop__in{background:#fff;color:#1A1714;border-radius:14px;max-width:640px;width:100%;padding:26px 24px;border-top:4px solid #C57B4E}
+      .nova-pop h2{margin:0 0 6px}.nova-pop .cli{border-top:1px solid #ECE4D7;padding:14px 0}</style>
+      <div class="nova-pop" role="dialog" aria-modal="true" aria-labelledby="nova-t"><div class="nova-pop__in">
+      <p class="lbl">Immersion</p><h2 id="nova-t">Les stations NOVA ne sont pas saisies</h2>
+      <p>Avant de continuer, inscrivez les 2 stations NOVA choisies par ${manque.length > 1 ? 'ces clients' : 'ce client'}. Elles servent au compte des technologies du mois.</p>
+      ${manque.map((r) => `<div class="cli"><b>${esc(r.nom)}</b>${(r.personnes || 1) > 1 ? ` · ${r.personnes} pers.` : ''} <span class="muted">· ${esc(L.longDate(r.date))}${r.etat ? ' · ' + esc(r.etat) : ''}</span>${formNova(r, '/equipe')}</div>`).join('')}
+      </div></div>`;
+  }
+
+  // ---------- Indicateurs : tableau de bord (période au choix) ----------
+  const money = (n) => new Intl.NumberFormat('fr-CA', { style: 'currency', currency: 'CAD', maximumFractionDigits: 0 }).format(Number(n) || 0);
+  const money2 = (n) => new Intl.NumberFormat('fr-CA', { style: 'currency', currency: 'CAD' }).format(Number(n) || 0);
+  const pct = (x) => (x == null || !isFinite(x) ? '—' : `${Math.round(x * 100)} %`);
+  const ISO = /^\d{4}-\d{2}-\d{2}$/;
+  const finMois = (m) => L.addDays((Number(m.slice(5)) === 12 ? `${Number(m.slice(0, 4)) + 1}-01` : `${m.slice(0, 4)}-${String(Number(m.slice(5)) + 1).padStart(2, '0')}`) + '-01', -1);
+  const nbJours = (du, au) => Math.round((Date.parse(au) - Date.parse(du)) / 864e5) + 1;
+  const memeJourMoisAvant = (iso) => { const pm = L.addDays(iso.slice(0, 7) + '-01', -1); return pm.slice(0, 8) + String(Math.min(Number(iso.slice(8)), Number(pm.slice(8)))).padStart(2, '0'); };
+  /**
+   * Période choisie : ?mois=AAAA-MM, ?du=…&au=…, ou par défaut le mois en cours jusqu'à aujourd'hui.
+   * Comparaison : même période un mois plus tôt (mêmes dates) ; sinon la période précédente de même durée.
+   */
+  function periodeChoisie(q) {
+    const auj = L.today();
+    let du; let au; let titre;
+    if (ISO.test(q.du || '') && ISO.test(q.au || '') && q.du <= q.au) { du = q.du; au = q.au; }
+    else { const m = /^\d{4}-\d{2}$/.test(q.mois || '') ? q.mois : auj.slice(0, 7); du = m + '-01'; au = finMois(m); }
+    const auAffiche = au;
+    if (au > auj && du <= auj) au = auj; // le passé et aujourd'hui ; l'avenir a sa propre section
+    const moisEntier = du.endsWith('-01') && au.slice(0, 7) === du.slice(0, 7) && (au === finMois(du.slice(0, 7)) || au === auj);
+    let pdu; let pau; let compare;
+    if (du.slice(8) === au.slice(8) || moisEntier || nbJours(du, au) >= 28) { pdu = memeJourMoisAvant(du); pau = memeJourMoisAvant(au); compare = 'le mois d’avant, mêmes dates'; }
+    else { const n = nbJours(du, au); pau = L.addDays(du, -1); pdu = L.addDays(pau, -(n - 1)); compare = 'la période précédente de même durée'; }
+    if (moisEntier) titre = moisNom(du.slice(0, 7)).replace(/^./, (c) => c.toUpperCase());
+    else titre = `Du ${L.longDate(du).replace(/^\S+ /, '')} au ${L.longDate(auAffiche).replace(/^\S+ /, '')}`;
+    return { du, au, auAffiche, pdu, pau, compare, titre, moisEntier, auj };
+  }
+  // Occupation : places (12 par jour), soins (une massothérapeute : 4 de 90 min ou 6 de 45 min par jour), espaces de nuit (3 par nuit)
   function activite(du, au) {
-    const r = db.prepare(`SELECT r.personnes, r.espace_id, p.compte_place, p.nom produit_nom FROM reservations r JOIN produits p ON p.handle = r.produit
+    const s = settings(db);
+    const r = db.prepare(`SELECT r.personnes, r.espace_id, p.compte_place FROM reservations r JOIN produits p ON p.handle = r.produit
       WHERE r.statut = 'confirmee' AND r.date >= ? AND r.date <= ?`).all(du, au);
-    const soins = db.prepare(`SELECT COUNT(*) n FROM soins WHERE statut = 'confirme' AND date >= ? AND date <= ?`).get(du, au).n;
-    const parProduit = {};
-    for (const x of r) if (x.compte_place) parProduit[PROD_COURT(x.produit_nom)] = (parProduit[PROD_COURT(x.produit_nom)] || 0) + (x.personnes || 1);
-    return { clients: r.filter((x) => x.compte_place).reduce((t, x) => t + (x.personnes || 1), 0), soins, nuits: r.filter((x) => x.espace_id).length, parProduit };
+    const so = db.prepare(`SELECT duree, vente, supplement FROM soins WHERE statut = 'confirme' AND date >= ? AND date <= ?`).all(du, au);
+    let joursOuverts = 0;
+    for (let d = du; d <= au; d = L.addDays(d, 1)) if (s.jours_ouverts.includes(L.weekday(d)) && !L.jour(db, d).bloque) joursOuverts++;
+    const histo = ST.clientsHisto(du, au);
+    const clients = r.filter((x) => x.compte_place).reduce((t, x) => t + (x.personnes || 1), 0) + histo;
+    const nuits = r.filter((x) => x.espace_id).length;
+    const capS = capacites();
+    const charge = so.reduce((t, x) => t + chargeSoin(x.duree, capS), 0);
+    const nEsp = L.espaces(db).length || 3;
+    const o = joursOuverts ? { places: clients / (joursOuverts * s.places_par_jour), soins: charge / joursOuverts, nuits: nuits / (joursOuverts * nEsp) } : { places: null, soins: null, nuits: null };
+    o.moyenne = joursOuverts ? (o.places + o.soins + o.nuits) / 3 : null;
+    const ventes = so.filter((x) => x.vente);
+    return { ajouts: ventes.filter((x) => x.vente === 'ajout').length, echanges: ventes.filter((x) => x.vente === 'echange').length, montantVentes: ventes.reduce((t, x) => t + (Number(x.supplement) || 0), 0), clients, histo, soins: so.length, soins90: so.filter((x) => Number(x.duree) >= 90).length, nuits, joursOuverts, occ: o, places: s.places_par_jour, nEsp };
   }
   const moisNom = (m) => new Date(m + '-15T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  function ecart(a, b, argentOui) {
-    if (!b && !a) return '<span class="muted">—</span>';
+  function ecartAk(a, b, fmt = String) {
+    if (!a && !b) return '<span class="cmp">—</span>';
     if (!b) return '<span class="up">nouveau</span>';
-    const d = (a - b) / b * 100;
-    const cls = d > 0.5 ? 'up' : d < -0.5 ? 'down' : 'muted';
-    return `<span class="${cls}">${d > 0.5 ? '▲' : d < -0.5 ? '▼' : '='} ${Math.abs(Math.round(d))} %</span> <span class="muted">vs ${argentOui ? money(b) : b}</span>`;
+    const d = (a - b) / b;
+    return `<span class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))} %</span> vs ${esc(fmt(b))}`;
   }
-  function pageIndicateurs(moisParam) {
-    const b = bornes(moisParam);
-    const cur = V.resume(V.periode(db, b.du, b.au)); const prev = V.resume(V.periode(db, b.pdu, b.pau));
-    const ac = activite(b.du, b.au); const ap = activite(b.pdu, b.pau);
-    const kpi = (lbl, val, cmp) => `<div class="kpi"><span class="lbl">${lbl}</span><b>${val}</b><span class="kpi-e">${cmp}</span></div>`;
-    const cats = [...new Set([...Object.keys(cur.cat), ...Object.keys(prev.cat)])].sort((x, y) => (cur.cat[y] || 0) - (cur.cat[x] || 0));
-    const prods = Object.values(cur.produits).sort((x, y) => y.montant - x.montant).slice(0, 12);
-    const types = [...new Set([...Object.keys(ac.parProduit), ...Object.keys(ap.parProduit)])].sort((x, y) => (ac.parProduit[y] || 0) - (ac.parProduit[x] || 0));
-    const cmd = V.periode(db, b.du, b.au);
+  // Données du Google Sheet « Ankhora · Rapport ventes, paie et comparatifs », envoyées chaque nuit par le script du Sheet
+  function feuille() { const f = settings(db).feuille_rapport; return f && typeof f === 'object' ? f : null; }
+  const nombre = (v) => { if (v == null || v === '' || v === '-') return 0; if (typeof v === 'number') return v; const t = String(v).replace(/[\s$  ]/g, '').replace(',', '.'); const x = parseFloat(t); return isNaN(x) ? 0 : (t.includes('%') ? x / 100 : x); };
+  const moisCle = (v) => { const t = String(v == null ? '' : v).replace(/\D/g, ''); return t.length >= 6 ? t.slice(0, 6) : ''; };
+  const CATS_J = [['carbon', 'Produits Carbon Living'], ['ankhora', 'Parcours et soins nocturnes'], ['soins_bio', 'Soins de bio-optimisation'], ['repas', 'Repas'], ['bistro', 'Bistro'], ['autres', 'Autres (Mujo, cacao)']];
+
+  function svgCumul(cur, prev, nb) {
+    const W = 760; const H = 240; const m = { t: 12, r: 12, b: 26, l: 64 };
+    const max = Math.max(1, ...cur.map((p) => p.v), ...prev.map((p) => p.v));
+    const pas = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / pas) * pas;
+    const x = (j) => m.l + (j - 1) / Math.max(1, nb - 1) * (W - m.l - m.r); const y = (v) => H - m.b - v / top * (H - m.t - m.b);
+    const ligne = (pts) => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.jour).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => top * f);
+    const der = cur[cur.length - 1];
+    const lab = [...new Set([1, Math.round(nb / 4), Math.round(nb / 2), Math.round(3 * nb / 4), nb])].filter((j) => j >= 1);
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Ventes cumulées, période choisie et période de comparaison">
+      ${ticks.map((t) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(t)}" y2="${y(t)}" stroke="#2f2925"/><text x="${m.l - 8}" y="${y(t) + 4}" text-anchor="end" fill="#7A716A" font-size="11">${esc(money(t))}</text>`).join('')}
+      ${lab.map((j) => `<text x="${x(j)}" y="${H - 8}" text-anchor="middle" fill="#7A716A" font-size="11">jour ${j}</text>`).join('')}
+      ${prev.length ? `<path d="${ligne(prev)}" fill="none" stroke="#7A716A" stroke-width="2" stroke-dasharray="5 4"/>` : ''}
+      ${cur.length ? `<path d="${ligne(cur)}" fill="none" stroke="#C57B4E" stroke-width="2.5"/>` : ''}
+      ${der ? `<circle cx="${x(der.jour)}" cy="${y(der.v)}" r="4" fill="#C57B4E"><title>Jour ${der.jour} : ${esc(money(der.v))}</title></circle>` : ''}</svg>`;
+  }
+  const barres = (lignes, fmt) => {
+    const max = Math.max(1, ...lignes.map((l) => Math.max(l.v, l.p || 0)));
+    return `<div class="bars">${lignes.map((l) => `<div class="bar"><span class="bl">${esc(l.nom)}</span>
+      <span class="bt"><i style="width:${(l.v / max * 100).toFixed(1)}%"></i>${l.p != null ? `<em style="left:${(l.p / max * 100).toFixed(1)}%" title="Comparaison : ${esc(fmt(l.p))}"></em>` : ''}</span>
+      <b>${esc(fmt(l.v))}</b><span class="bc">${l.p != null ? ecartAk(l.v, l.p, fmt) : ''}</span></div>`).join('')}</div>`;
+  };
+
+  function svgMois(serie) {
+    const W = 760; const H = 260; const m = { t: 14, r: 8, b: 44, l: 64 };
+    const max = Math.max(1, ...serie.map((r) => r.ventes + (r.enLigne || 0)));
+    const pas = Math.pow(10, Math.floor(Math.log10(max))); const top = Math.ceil(max / pas) * pas;
+    const bw = (W - m.l - m.r) / serie.length;
+    const y = (v) => H - m.b - v / top * (H - m.t - m.b);
+    const COURT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Ventes nettes par mois">
+      ${[0, 0.25, 0.5, 0.75, 1].map((f) => `<line x1="${m.l}" x2="${W - m.r}" y1="${y(top * f)}" y2="${y(top * f)}" stroke="#2f2925"/><text x="${m.l - 8}" y="${y(top * f) + 4}" text-anchor="end" fill="#7A716A" font-size="11">${esc(money(top * f))}</text>`).join('')}
+      ${serie.map((r, i) => { const x = m.l + i * bw + bw * 0.15; const w = bw * 0.7; const mo = Number(r.mois.slice(4)); const lab = COURT[mo - 1] + (mo === 1 || i === 0 ? ' ' + r.mois.slice(2, 4) : '');
+        const el = r.enLigne || 0;
+        return `<rect x="${x.toFixed(1)}" y="${y(r.ventes).toFixed(1)}" width="${w.toFixed(1)}" height="${(H - m.b - y(r.ventes)).toFixed(1)}" rx="2" fill="${r.source === 'rapport' ? '#C57B4E' : '#7A716A'}"><title>${esc(r.libelle || r.mois)} · sur place : ${esc(money(r.ventes))}</title></rect>
+        ${el ? `<rect x="${x.toFixed(1)}" y="${y(r.ventes + el).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(r.ventes) - y(r.ventes + el)).toFixed(1)}" rx="2" fill="#C9BBA8"><title>${esc(r.libelle || r.mois)} · en ligne : ${esc(money(el))} · total ${esc(money(r.ventes + el))}</title></rect>` : ''}
+        <text x="${(x + w / 2).toFixed(1)}" y="${H - m.b + 16}" text-anchor="middle" fill="#7A716A" font-size="10">${esc(lab)}</text>`; }).join('')}</svg>`;
+  }
+
+  function pageIndicateurs(q, moi) {
+    const admin = moi && moi.role === 'admin';
+    const P = periodeChoisie(q);
+    const ac = activite(P.du, P.au); const ap = activite(P.pdu, P.pau);
+    const av = activite(L.addDays(P.auj, 1), L.addDays(P.auj, 30));
+    const st = ST.compter(db, P.du, P.au); const sp = ST.compter(db, P.pdu, P.pau);
+    const F = feuille();
+    // Journal du rapport (Square + caisse Shopify) : ventes nettes par jour et par catégorie
+    const jours = F && Array.isArray(F.jours) ? F.jours.map((r) => { const o = { date: String(r.date || ''), ventes: nombre(r.ventes_nettes), clients: nombre(r.clients), soins: nombre(r.soins) }; CATS_J.forEach(([k]) => { o[k] = nombre(r[k]); }); return o; }).filter((r) => ISO.test(r.date)) : [];
+    const dans = (du, au) => jours.filter((r) => r.date >= du && r.date <= au);
+    // Dernier jour saisi dans le rapport (le Journal se remplit chaque nuit) : la comparaison s'arrête au même jour
+    const saisis = dans(P.du, P.au).filter((r) => r.ventes || r.clients);
+    const dernier = saisis.length ? saisis.map((r) => r.date).sort().pop() : null;
+    const decal = dernier ? nbJours(P.du, dernier) : 0;
+    const pDernier = dernier ? (P.compare.startsWith('le mois') ? memeJourMoisAvant(dernier) : L.addDays(P.pdu, decal - 1)) : null;
+    const somme = (rows, k) => rows.reduce((t, r) => t + r[k], 0);
+    const jc = dernier ? dans(P.du, dernier) : []; const jp = pDernier ? dans(P.pdu, pDernier) : [];
+    const vC = somme(jc, 'ventes'); const vP = somme(jp, 'ventes');
+    const cliC = somme(jc, 'clients'); const cliP = somme(jp, 'clients');
+    const cumul = (rows, du) => { let s = 0; return rows.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => { s += r.ventes; return { jour: nbJours(du, r.date), v: s }; }); };
+    const nbJ = Math.max(nbJours(P.du, P.auAffiche), nbJours(P.pdu, P.pau));
+    const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes) : [];
+    const enLigne = {}; const enLigneDetail = {};
+    if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); } }
+    const remplace = Object.fromEntries(hist.filter((h) => h.remplace).map((h) => [h.mois, h.ventes]));
+    const mens = F && Array.isArray(F.mensuel) ? F.mensuel.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, clients: nombre(r.clients), soins: nombre(r.soins), ventes: nombre(r.ventes_nettes), carbon: nombre(r.carbon), ankhora: nombre(r.ankhora), soins_bio: nombre(r.soins_bio), salaires: nombre(r.salaires_soins), commissions: nombre(r.commissions), pourboires: nombre(r.pourboires_verses), total: nombre(r.total_paye) })).filter((r) => r.mois).map((r) => (remplace[r.mois] != null && r.ventes ? { ...r, ventesRapport: r.ventes, ventes: remplace[r.mois], square: true } : r)) : [];
+    const moisDe = (du, au) => { const out = []; for (let m = du.slice(0, 7); m <= au.slice(0, 7); m = L.addDays(m + '-28', 5).slice(0, 7)) out.push(m.replace('-', '')); return out; };
+    const mC = moisDe(P.du, P.au);
+    // Historique Square (avant le rapport de gestion) + rapport : ventes nettes par mois, pour montrer la progression
+    const serie = [...hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).map((h) => ({ mois: h.mois, libelle: h.libelle, ventes: h.ventes, source: 'square' })),
+      ...mens.filter((r) => r.ventes).map((r) => ({ mois: r.mois, libelle: r.libelle, ventes: r.ventes, source: r.square ? 'square' : 'rapport' }))]
+      .map((r) => ({ ...r, enLigne: Math.max(0, enLigne[r.mois] || 0) })).sort((a, b) => (a.mois < b.mois ? -1 : 1));
+    const mensC = mens.filter((r) => mC.includes(r.mois));
+    const tot = (rows, k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
+    const masse = (rows) => { const v = tot(rows, 'ventes'); return v ? (tot(rows, 'salaires') + tot(rows, 'commissions')) / v : null; };
+    const paieBrut = F && Array.isArray(F.paie) ? F.paie.map((r) => ({ mois: moisCle(r.mois), personne: String(r.personne || ''), jours: nombre(r.jours), salaire: nombre(r.salaire), soins: nombre(r.soins), ajustement: nombre(r.ajustement), commission: nombre(r.commission), pourboires: nombre(r.pourboires), total: nombre(r.total) })).filter((r) => mC.includes(r.mois)) : [];
+    const paieP = {};
+    for (const r of paieBrut) { const x = paieP[r.personne] || (paieP[r.personne] = { personne: r.personne, jours: 0, salaire: 0, soins: 0, ajustement: 0, commission: 0, pourboires: 0, total: 0 }); for (const k of ['jours', 'salaire', 'soins', 'ajustement', 'commission', 'pourboires', 'total']) x[k] += r[k]; }
+    const paie = Object.values(paieP).filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
+    const libMois = mC.length === 1 ? moisNom(mC[0].slice(0, 4) + '-' + mC[0].slice(4)) : `${moisNom(mC[0].slice(0, 4) + '-' + mC[0].slice(4))} à ${moisNom(mC[mC.length - 1].slice(0, 4) + '-' + mC[mC.length - 1].slice(4))}`;
+
+    const card = (lbl, big, cmp) => `<div class="card"><div class="lbl">${lbl}</div><div class="big serif">${big}</div><div class="cmp">${cmp}</div></div>`;
+    const nb = (x) => String(Math.round(x || 0));
+    const un = (x) => (Math.round((x || 0) * 10) / 10).toLocaleString('fr-CA');
+    const courte = (d) => L.longDate(d).replace(/^\S+ /, '');
+    const auj = P.auj; const mAuj = auj.slice(0, 7); const mPrec = L.addDays(mAuj + '-01', -1).slice(0, 7);
+    const lien = (du, au) => `/equipe/indicateurs?du=${du}&au=${au}`;
+    const presets = [
+      ['Ce mois-ci', `/equipe/indicateurs?mois=${mAuj}`, P.moisEntier && P.du.slice(0, 7) === mAuj],
+      ['Mois précédent', `/equipe/indicateurs?mois=${mPrec}`, P.moisEntier && P.du.slice(0, 7) === mPrec],
+      ['30 derniers jours', lien(L.addDays(auj, -29), auj), false],
+      ['3 derniers mois', lien(memeJourMoisAvant(memeJourMoisAvant(memeJourMoisAvant(auj))), auj), false],
+      ['Depuis septembre 2026', lien('2026-09-01', auj), false],
+    ];
+    const lead = dernier
+      ? `Du <b>${esc(courte(P.du))}</b> au <b>${esc(courte(dernier))}</b>, les ventes nettes sont de <b>${esc(money(vC))}</b>${vP ? `, soit ${vC >= vP ? `<b>${Math.round((vC / vP - 1) * 100)} %</b> de plus que` : `<b>${Math.round((1 - vC / vP) * 100)} %</b> de moins que`} ${P.compare.startsWith('le mois') ? 'le mois d’avant à la même date' : 'la période précédente'} (<b>${esc(money(vP))}</b> du ${esc(courte(P.pdu))} au ${esc(courte(pDernier))})` : ''}.`
+      : `Du <b>${esc(courte(P.du))}</b> au <b>${esc(courte(P.au))}</b>, comparé à ${esc(P.compare)} (${esc(courte(P.pdu))} au ${esc(courte(P.pau))}).`;
+    const occCard = (lbl, a, b, detail) => card(lbl, pct(a), `${detail}${b != null ? ` · avant ${pct(b)}` : ''}`);
+    const stLignes = ST.ORDRE.map((k) => ({ nom: ST.ST[k], v: st.stations[k], p: sp.stations[k] })).filter((l) => l.v || l.p).sort((x, y) => y.v - x.v);
+    const catsJ = CATS_J.map(([k, nom]) => ({ nom, v: somme(jc, k), p: somme(jp, k) })).filter((l) => l.v || l.p);
+    const profs = ['decouverte', 'exploration', 'signature', 'immersion', 'vip'];
     const sv = synchro.ventes;
-    const mPrec = L.addDays(b.du, -1).slice(0, 7); const mSuiv = L.addDays(L.addDays(b.du, 32).slice(0, 7) + '-01', 0).slice(0, 7);
-    return page('Indicateurs', `${CSS_CAL}<style>.up{color:#2f7a4a;font-weight:600}.down{color:#b3412e;font-weight:600}.kpi-e{display:block;font-size:12px;margin-top:2px}
-      .ind-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin:16px 0}
-      details.cmd{border-top:1px solid #ECE4D7;padding:8px 0}details.cmd summary{cursor:pointer;display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between}
-      details.cmd ul{margin:6px 0 0 16px;font-size:14px}</style>
-      <p class="lbl">Indicateurs</p><h1>${esc(moisNom(b.m))}</h1>
-      <div class="cal-nav"><a class="btn btn--line btn--sm" href="/equipe/indicateurs?mois=${mPrec}">← Mois précédent</a>
-        <a class="btn btn--line btn--sm" href="/equipe/indicateurs">Ce mois-ci</a>
-        ${b.enCours ? '' : `<a class="btn btn--line btn--sm" href="/equipe/indicateurs?mois=${mSuiv}">Mois suivant →</a>`}
-        <form method="post" action="/equipe/indicateurs/maj" class="inline"><button class="btn btn--sm">Mettre à jour</button></form></div>
-      <p class="muted">Du ${esc(L.longDate(b.du))} au ${esc(L.longDate(b.au))}, comparé au ${esc(L.longDate(b.pdu))} au ${esc(L.longDate(b.pau))}. Ventes avant taxes, commandes annulées exclues. Mise à jour automatique aux 15 minutes${sv ? ` (dernière : ${esc(sv.quand)}${sv.err ? ', erreur : ' + esc(sv.err) : ''})` : ''}.</p>
-      <h2>Ventes Shopify (ankhora.care et caisse)</h2>
-      <div class="kpis">${kpi('Ventes', money(cur.total), ecart(cur.total, prev.total, true))}${kpi('Commandes', cur.n, ecart(cur.n, prev.n))}${kpi('Panier moyen', money(cur.moyen), ecart(cur.moyen, prev.moyen, true))}${kpi('En ligne', money(cur.enLigne), ecart(cur.enLigne, prev.enLigne, true))}${kpi('À la caisse', money(cur.caisse), ecart(cur.caisse, prev.caisse, true))}</div>
-      <h2>Le lieu</h2>
-      <div class="kpis">${kpi('Clients en parcours', ac.clients, ecart(ac.clients, ap.clients))}${kpi('Soins de bio-optimisation', ac.soins, ecart(ac.soins, ap.soins))}${kpi('Soins nocturnes', ac.nuits, ecart(ac.nuits, ap.nuits))}</div>
-      <div class="ind-g">
-        <div class="card"><p class="lbl">Ventes par catégorie</p><table class="tbl"><tbody>${cats.map((c) => `<tr><td>${esc(c)}</td><td><b>${money(cur.cat[c] || 0)}</b></td><td>${ecart(cur.cat[c] || 0, prev.cat[c] || 0, true)}</td></tr>`).join('') || '<tr><td class="muted">Aucune vente.</td></tr>'}</tbody></table></div>
-        <div class="card"><p class="lbl">Parcours reçus (personnes)</p><table class="tbl"><tbody>${types.map((t) => `<tr><td>${esc(t)}</td><td><b>${ac.parProduit[t] || 0}</b></td><td>${ecart(ac.parProduit[t] || 0, ap.parProduit[t] || 0)}</td></tr>`).join('') || '<tr><td class="muted">Aucun.</td></tr>'}</tbody></table></div>
-        <div class="card"><p class="lbl">Les plus vendus</p><table class="tbl"><tbody>${prods.map((x) => `<tr><td>${esc(x.titre)}<br><span class="muted">${esc(x.categorie)}</span></td><td>${x.quantite}</td><td><b>${money(x.montant)}</b></td></tr>`).join('') || '<tr><td class="muted">Aucun.</td></tr>'}</tbody></table></div>
-      </div>
-      <h2>Les commandes (${cmd.length})</h2>
-      <div class="card">${cmd.map((v) => `<details class="cmd"><summary><span><b>${esc(v.numero)}</b> · ${esc(v.client || 'Client')} <span class="pill">${v.canal === 'caisse' ? 'Caisse' + (v.lieu ? ' · ' + esc(v.lieu) : '') : 'En ligne'}</span></span><span>${esc(heureLocale(v.cree_le.replace('T', ' ').replace('Z', '')))} · <b>${money(v.sous_total)}</b>${v.rembourse ? ` <span class="down">remboursé ${money(v.rembourse)}</span>` : ''}</span></summary>
-        <ul>${v.lignes.map((l) => `<li>${l.quantite} × ${esc(l.titre)}${l.variante ? ' · ' + esc(l.variante) : ''} <span class="muted">(${esc(l.categorie)})</span> · ${money(l.montant)}</li>`).join('')}</ul></details>`).join('') || '<p class="muted">Aucune commande pour cette période.</p>'}</div>
-      <p class="muted">Qui a vendu à la caisse : Shopify ne donne le nom du vendeur qu’aux forfaits Advanced et Plus. Les ventes Square (jusqu’à la fin de décembre) restent dans le tableau « Indicateurs Ankhora ».</p>`, { equipe: true });
+    const cmd = V.periode(db, P.du, P.au);
+
+    return page('Indicateurs', `<style>
+      .ak{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copper:#B07A55;--stone:#7A716A;--sand:#C9BBA8;background:var(--carbon);color:var(--linen);border-radius:14px;padding:clamp(18px,4vw,44px);display:flex;flex-direction:column;gap:44px;margin:0 calc(-1 * clamp(0px,2vw,24px))}
+      .ak .serif{font-family:"Source Serif 4",Georgia,serif;font-weight:400}
+      .ak header{display:flex;flex-direction:column;gap:14px}
+      .ak .logo{height:40px;width:auto;align-self:flex-start}
+      .ak .kicker{font-size:11px;letter-spacing:.28em;text-transform:uppercase;color:var(--sand);margin:0}
+      .ak h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0;color:var(--linen);text-transform:none}
+      .ak .lead{font-size:16px;line-height:1.55;max-width:46em;margin:0;color:var(--sand)}.ak .lead b{color:var(--linen);font-weight:600}
+      .ak .rule{height:1px;background:linear-gradient(90deg,var(--copper),transparent);border:0;margin:0}
+      .ak h2{font-size:26px;margin:0 0 6px;color:var(--linen)}.ak h3{font-size:20px;margin:28px 0 10px;color:var(--linen)}
+      .ak .sub{font-size:13px;color:var(--stone);margin:0 0 16px;line-height:1.5}
+      .ak .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+      .ak .card{background:var(--basalt);border:1px solid #3a332e;border-radius:12px;padding:18px 20px;margin:0;box-shadow:none}
+      .ak .card .lbl{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--sand)}
+      .ak .card .big{font-size:36px;line-height:1.1;margin:10px 0 6px;font-variant-numeric:tabular-nums;color:var(--linen)}
+      .ak .card .cmp,.ak .cmp{font-size:13px;color:var(--stone);font-variant-numeric:tabular-nums;line-height:1.45}
+      .ak .card.fort{border-color:var(--copper)}
+      .ak .up{color:#D9A27C;font-weight:600}.ak .down{color:#9E8A80;font-weight:600}
+      .ak .tw{overflow-x:auto}
+      .ak table{border:0;border-radius:0;box-shadow:none;overflow:visible;border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;background:transparent;margin:0}
+      .ak th{text-align:right;font-weight:500;color:var(--sand);font-size:11px;letter-spacing:.1em;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--copper);white-space:nowrap;background:transparent}
+      .ak td{text-align:right;padding:8px 10px;border-bottom:1px solid #332c27;white-space:nowrap;color:var(--linen);background:transparent}
+      .ak th:first-child,.ak td:first-child{text-align:left}
+      .ak tr.tot td{color:var(--ember);font-weight:600;border-top:1px solid var(--copper)}
+      .ak td.zero{color:#4a413b}
+      .ak .legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--sand);margin-bottom:10px}
+      .ak .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+      .ak .bars{display:flex;flex-direction:column;gap:10px}
+      .ak .bar{display:grid;grid-template-columns:minmax(150px,220px) 1fr 90px minmax(120px,190px);gap:12px;align-items:center;font-size:14px}
+      .ak .bl{color:var(--linen)}.ak .bar b{text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+      .ak .bt{position:relative;height:12px;background:#241f1c;border-radius:6px}
+      .ak .bt i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,var(--copper),var(--ember));border-radius:6px}
+      .ak .bt em{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--sand);opacity:.7}
+      .ak .bc{font-size:12px;color:var(--stone)}
+      @media (max-width:640px){.ak .bar{grid-template-columns:1fr 70px}.ak .bt{grid-column:1 / -1;order:3}.ak .bc{grid-column:1 / -1;order:4}}
+      .ak .note,.ak .msg{font-size:12px;color:var(--stone);margin:10px 0 0;line-height:1.5}
+      .ak .nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+      .ak .nav a,.ak .nav button{border:1px solid var(--copper);color:var(--linen);background:transparent;border-radius:999px;padding:6px 14px;text-decoration:none;cursor:pointer;font:inherit;font-size:13px;margin:0}
+      .ak .nav a.on{background:var(--copper);color:var(--carbon)}
+      .ak .nav button{background:var(--ember);border-color:var(--ember);color:var(--carbon)}
+      .ak .plage{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:0}
+      .ak .plage label{display:flex;flex-direction:column;gap:4px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--sand);margin:0;font-weight:400}
+      .ak .plage input{background:var(--basalt);color:var(--linen);border:1px solid #4a413b;border-radius:8px;padding:7px 10px;font:inherit;font-size:14px;margin:0;width:auto;color-scheme:dark}
+      .ak details.cmd{border-top:1px solid #332c27;padding:8px 0}.ak details.cmd summary{cursor:pointer;display:flex;gap:10px;flex-wrap:wrap;justify-content:space-between;color:var(--linen)}
+      .ak details.cmd ul{margin:6px 0 0 16px;font-size:14px;color:var(--sand)}.ak .pill{background:#3a332e;color:var(--sand)}
+      .ak details.plus>summary{cursor:pointer;color:var(--sand);font-size:14px}
+      .ak footer{font-size:12px;color:var(--stone);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;border-top:1px solid #332c27;padding-top:16px}
+      .ak footer .sig{letter-spacing:.2em;text-transform:uppercase;color:var(--copper)}
+      .ak .verrou{border:1px dashed #4a413b;border-radius:12px;padding:16px 18px;color:var(--sand);font-size:14px;line-height:1.55;margin:0}
+    </style>
+    <div class="ak">
+      <header>
+        <img class="logo" src="https://cdn.shopify.com/s/files/1/0705/4894/7114/files/Logo-Ankhora-blanc.png?v=1778054146&width=440" alt="Ankhora" onerror="this.remove()">
+        <p class="kicker">Indicateurs · Lac-Brome</p>
+        <h1 class="serif">${esc(P.titre)}</h1>
+        <p class="lead">${lead}</p>
+        <div class="nav">${presets.map(([t, h, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</div>
+        <form class="plage" method="get" action="/equipe/indicateurs">
+          <label>Du<input type="date" name="du" value="${P.du}" required></label>
+          <label>Au<input type="date" name="au" value="${P.auAffiche}" required></label>
+          <div class="nav"><button>Voir cette période</button></div>
+        </form>
+        <hr class="rule">
+      </header>
+
+      <section>
+        <h2 class="serif">Ventes</h2>
+        <p class="sub">Ventes nettes du rapport de gestion : Square et caisse Shopify ensemble pendant décembre, puis Shopify seulement. Le rapport se remplit chaque nuit : les ventes d’aujourd’hui arrivent demain matin. Comparé à ${esc(P.compare)}, jusqu’au même jour.</p>
+        ${dernier ? `<div class="cards">
+          ${card('Ventes nettes à date', esc(money(vC)), ecartAk(vC, vP, money))}
+          ${card('Clients (rapport)', nb(cliC), ecartAk(cliC, cliP, nb))}
+          ${card('Ventes par client', cliC ? esc(money(vC / cliC)) : '—', cliP ? `avant ${esc(money(vP / cliP))}` : '')}
+          ${card('Ventes par jour ouvert', ac.joursOuverts ? esc(money(vC / Math.max(1, activite(P.du, dernier).joursOuverts))) : '—', `${activite(P.du, dernier).joursOuverts} jours ouverts`)}
+        </div>
+        <h3 class="serif">Ventes cumulées, jour après jour</h3>
+        <div class="legend"><span><i style="background:#C57B4E"></i>Période choisie</span><span><i style="background:#7A716A"></i>Comparaison</span></div>
+        ${svgCumul(cumul(jc, P.du), cumul(dans(P.pdu, P.pau), P.pdu), nbJ)}
+        ${catsJ.length ? `<h3 class="serif">Par catégorie</h3>${barres(catsJ, money)}` : ''}`
+        : `<p class="verrou">Aucune vente reçue du rapport de gestion pour cette période. Les ventes arrivent chaque nuit depuis le Google Sheet, une fois son petit script installé.</p>`}
+      </section>
+
+      <section>
+        <h2 class="serif">Occupation</h2>
+        <p class="sub">Calculée sur les jours ouverts (journées bloquées exclues) : ${ac.places} places par jour, ${ac.nEsp} espaces de soin nocturne par nuit, et pour les soins ${capacites().c90} soins de 90 min ou ${capacites().c45} de 45 min par jour (capacités modifiables dans Parcours et Soins). La moyenne est celle des trois taux.${P.du < '2026-12-01' ? ' <b>Avant décembre 2026</b>, les clients viennent de l’ancien tableau RÉSERVATION, mais les soins et les nuits ne sont pas dans le système : leurs taux sont sous-estimés.' : ''}</p>
+        <div class="cards">
+          ${card('Clients en parcours', nb(ac.clients), ecartAk(ac.clients, ap.clients, nb) + (ac.histo ? `<br>dont ${ac.histo} de l’ancien tableau` : ''))}
+          ${occCard('Places occupées', ac.occ.places, ap.occ.places, `${ac.clients} sur ${ac.joursOuverts * ac.places} places · ${ac.joursOuverts} jours`)}
+          ${occCard('Soins de bio-optimisation', ac.occ.soins, ap.occ.soins, `${ac.soins} soins dont ${ac.soins90} de 90 min`)}
+          ${occCard('Soins nocturnes', ac.occ.nuits, ap.occ.nuits, `${ac.nuits} nuit${ac.nuits > 1 ? 's' : ''} sur ${ac.joursOuverts * ac.nEsp}`)}
+          <div class="card fort"><div class="lbl">Occupation moyenne</div><div class="big serif">${pct(ac.occ.moyenne)}</div><div class="cmp">avant ${pct(ap.occ.moyenne)}</div></div>
+          ${card('Soins vendus sur place', nb(ac.ajouts + ac.echanges), `${ac.ajouts} ajouté${ac.ajouts > 1 ? 's' : ''} · ${ac.echanges} échangé${ac.echanges > 1 ? 's' : ''} contre une station · ${esc(money(ac.montantVentes))}<br>${ecartAk(ac.ajouts + ac.echanges, ap.ajouts + ap.echanges, nb)}`)}
+        </div>
+        <h3 class="serif">Déjà réservé · 30 prochains jours</h3>
+        <p class="sub">Du ${esc(courte(L.addDays(auj, 1)))} au ${esc(courte(L.addDays(auj, 30)))} : réservations en ligne, au téléphone et sur place.</p>
+        <div class="cards">
+          ${card('Clients réservés', nb(av.clients), `${av.joursOuverts} jours ouverts`)}
+          ${occCard('Places', av.occ.places, null, `${av.clients} sur ${av.joursOuverts * av.places}`)}
+          ${occCard('Soins', av.occ.soins, null, `${av.soins} soins dont ${av.soins90} de 90 min`)}
+          ${occCard('Soins nocturnes', av.occ.nuits, null, `${av.nuits} sur ${av.joursOuverts * av.nEsp}`)}
+          <div class="card fort"><div class="lbl">Occupation moyenne</div><div class="big serif">${pct(av.occ.moyenne)}</div><div class="cmp">des trois taux</div></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 class="serif">Les technologies, station par station</h2>
+        <div class="cards" style="margin-bottom:22px">
+          ${card('Passages en station', nb(st.total), ecartAk(st.total, sp.total, nb))}
+          ${card('Clients comptés', nb(st.visites), 'dont les stations sont connues')}
+          ${card('Stations par client', st.visites ? un(st.total / st.visites) : '—', sp.visites ? `avant ${un(sp.total / sp.visites)}` : '')}
+        </div>
+        <p class="sub">Chaque parcours compte ses stations selon l’état et la profondeur ; l’Immersion ajoute les 2 stations NOVA saisies par l’accueil. Le trait clair marque la période de comparaison.</p>
+        ${stLignes.length ? barres(stLignes, nb) : '<p class="msg">Aucun passage en station pour cette période.</p>'}
+        ${(() => { const np = st.nonPrecise; const anc = Object.entries(np.anciens).map(([c, n]) => `${n} ${esc((ST.ANCIENS[c] || { nom: c }).nom)}`); const l = [np.nova ? `${np.nova} Immersion${np.nova > 1 ? 's' : ''} sans stations NOVA saisies` : '', np.etat ? `${np.etat} parcours sans état choisi` : '', np.autres ? `${np.autres} visite${np.autres > 1 ? 's' : ''} Momentum, Living ou autre` : '', anc.length ? `anciens forfaits aux stations choisies sur place : ${anc.join(', ')}` : ''].filter(Boolean); return l.length ? `<p class="note">Pas compté dans les stations : ${l.join(' · ')}.</p>` : ''; })()}
+        ${Object.keys(st.anciens).length ? `<h3 class="serif">Anciens forfaits</h3>
+        <div class="tw"><table><thead><tr><th>Forfait</th><th>Visites</th><th>Stations comptées</th></tr></thead><tbody>
+          ${Object.entries(st.anciens).sort((a, b) => b[1] - a[1]).map(([c, n]) => { const a = ST.ANCIENS[c]; return `<tr><td>${esc(a ? a.nom : c)}</td><td>${n}</td><td>${a && a.st ? esc(Object.entries(a.st).map(([k, f]) => (f < 1 ? Math.round(f * 100) + ' % ' : '') + ST.ST[k]).join(' + ')) + (a.aConfirmer ? ' <span class="cmp">(à confirmer)</span>' : '') : '<span class="cmp">choisies sur place, non suivies</span>'}</td></tr>`; }).join('')}
+        </tbody></table></div><p class="note">Septembre à novembre 2026 : visites relevées dans l’ancien tableau RÉSERVATION. Depuis décembre : réservations du système.</p>` : ''}
+        <h3 class="serif">Parcours par état et profondeur</h3>
+        <div class="tw"><table><thead><tr><th>État</th>${profs.map((p) => `<th>${ST.NOM_PROF[p]}</th>`).join('')}<th>Total</th></tr></thead><tbody>
+          ${ST.ETATS.map((e) => { const r = st.matrice[e] || {}; const t = profs.reduce((s, p) => s + (r[p] || 0), 0); return `<tr><td>${esc(e)}</td>${profs.map((p) => `<td class="${r[p] ? '' : 'zero'}">${r[p] || 0}</td>`).join('')}<td><b>${t}</b></td></tr>`; }).join('')}
+          <tr class="tot"><td>Total</td>${profs.map((p) => `<td>${ST.ETATS.reduce((s, e) => s + ((st.matrice[e] || {})[p] || 0), 0)}</td>`).join('')}<td>${ST.ETATS.reduce((s, e) => s + profs.reduce((t, p) => t + ((st.matrice[e] || {})[p] || 0), 0), 0)}</td></tr>
+        </tbody></table></div>
+      </section>
+
+      ${admin ? `<section>
+        <h2 class="serif">Rentabilité et paie · ${esc(libMois)}</h2>
+        <p class="sub">Tiré du rapport de gestion (Google Sheet), reçu chaque nuit${F && F.recu_le ? ` · dernière réception : ${esc(heureLocale(F.recu_le))}` : ''}. La paie se calcule par mois : la période choisie couvre ${mC.length > 1 ? 'ces mois' : 'ce mois'}. Visible seulement par l’administratrice.</p>
+        ${mensC.length ? `<div class="cards">
+          ${card('Ventes nettes sur place', esc(money(tot(mensC, 'ventes'))), mC.includes(auj.slice(0, 7).replace('-', '')) ? 'mois en cours : à date' : '')}
+          ${card('Ventes en ligne (promos)', esc(money(mC.reduce((t, k) => t + (enLigne[k] || 0), 0))), esc(mC.map((k) => enLigneDetail[k]).filter(Boolean).join(' · ') || 'Shopify Carbon Living, prépayé'))}
+          ${card('Total à payer', esc(money(tot(mensC, 'total'))), 'salaires, soins, commissions et pourboires')}
+          ${card('Paie / ventes nettes', pct(masse(mensC)), 'salaires, soins et commissions, sans les pourboires')}
+          ${card('Ventes par client', tot(mensC, 'clients') ? esc(money(tot(mensC, 'ventes') / tot(mensC, 'clients'))) : '—', `${nb(tot(mensC, 'clients'))} clients`)}
+        </div>` : '<p class="verrou">Rien reçu du Google Sheet pour ces mois. Une fois le script installé, ces chiffres arrivent chaque nuit.</p>'}
+        ${paie.length ? `<h3 class="serif">Qui a gagné quoi</h3>
+        <div class="tw"><table><thead><tr><th>Personne</th><th>Jours</th><th>Salaire accueil</th><th>Soins</th><th>Ajustement</th><th>Commission</th><th>Pourboires</th><th>Total</th></tr></thead><tbody>
+          ${paie.map((r) => `<tr><td>${esc(r.personne)}</td><td>${nb(r.jours)}</td><td>${money2(r.salaire)}</td><td>${money2(r.soins)}</td><td>${money2(r.ajustement)}</td><td>${money2(r.commission)}</td><td>${money2(r.pourboires)}</td><td><b>${money2(r.total)}</b></td></tr>`).join('')}
+          <tr class="tot"><td>Total</td><td></td>${['salaire', 'soins', 'ajustement', 'commission', 'pourboires', 'total'].map((k) => `<td>${money2(paie.reduce((s, r) => s + r[k], 0))}</td>`).join('')}</tr></tbody></table></div>
+          <p class="note">Mélanie : salaire fixe de 2 000 $ par mois (ses soins sont inclus) et 15 % des ventes Carbon. 2e à l’accueil : 18 $/h, max 125 $ par jour. Soins payés à la massothérapeute : 55 $ (45 min), 110 $ crânio 90, 100 $ neuro 90.</p>` : ''}
+        ${serie.length > 1 ? `<h3 class="serif">La progression, mois après mois</h3>
+        <div class="legend"><span><i style="background:#C57B4E"></i>Sur place · rapport de gestion</span><span><i style="background:#7A716A"></i>Sur place · calculé dans Square</span><span><i style="background:#C9BBA8"></i>En ligne · promos et parcours prépayés (Shopify Carbon Living)</span></div>
+        ${svgMois(serie)}` : ''}
+        ${mens.some((r) => r.ventes) ? `<h3 class="serif">Mois par mois</h3>
+        <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Ventes sur place</th><th>En ligne (promos)</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Ventes / client</th><th>Total payé</th><th>Paie / ventes</th></tr></thead><tbody>
+          ${hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).sort((a, b) => (a.mois < b.mois ? -1 : 1)).map((h) => `<tr><td>${esc(h.libelle || h.mois)} <span class="cmp">(Square)</span></td><td class="zero">—</td><td class="zero">—</td><td>${money(h.ventes)}</td><td>${enLigne[h.mois] ? money(enLigne[h.mois]) : '—'}</td><td><b>${money(h.ventes + (enLigne[h.mois] || 0))}</b></td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td></tr>`).join('')}
+          ${mens.filter((r) => r.ventes).map((r) => `<tr><td>${esc(r.libelle || r.mois)}${r.mois === auj.slice(0, 7).replace('-', '') ? ' <span class="cmp">(à date)</span>' : ''}</td><td>${nb(r.clients)}</td><td>${nb(r.soins)}</td><td>${money(r.ventes)}${r.square ? ' <span class="cmp">(Square)</span>' : ''}</td><td>${enLigne[r.mois] ? money(enLigne[r.mois]) : '—'}</td><td><b>${money(r.ventes + (enLigne[r.mois] || 0))}</b></td><td>${money(r.carbon)}</td><td>${money(r.ankhora)}</td><td>${money(r.soins_bio)}</td><td>${r.clients ? money(r.ventes / r.clients) : '—'}</td><td>${money(r.total)}</td><td>${pct(masse([r]))}</td></tr>`).join('')}
+        </tbody></table></div><p class="note">Le rapport de gestion commence en septembre 2026. Les mois d’avant (depuis août 2025) viennent de l’historique Square : ventes nettes avant taxes, sans pourboires, sans clients ni paie. Septembre 2026 utilise le calcul Square (14 604 $ au lieu des 11 393 $ du relevé) ; ses salaires sont incomplets, donc son pourcentage de paie est trop bas. « En ligne » : promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente (prépayés, visites plus tard). Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
+      </section>` : ''}
+
+      <section>
+        <details class="plus"><summary>Détail des commandes Shopify de la période (${cmd.length})${sv ? ` · mise à jour ${esc(sv.quand)}` : ''}</summary>
+        ${cmd.map((v) => `<details class="cmd"><summary><span><b>${esc(v.numero)}</b> · ${esc(v.client || 'Client')} <span class="pill">${v.canal === 'caisse' ? 'Caisse' : 'En ligne'}</span></span><span>${esc(heureLocale(v.cree_le.replace('T', ' ').replace('Z', '')))} · <b>${money2(v.sous_total)}</b>${v.rembourse ? ` <span class="down">remboursé ${money2(v.rembourse)}</span>` : ''}</span></summary>
+          <ul>${v.lignes.map((l) => `<li>${l.quantite} × ${esc(l.titre)}${l.variante ? ' · ' + esc(l.variante) : ''} (${esc(l.categorie)}) · ${money2(l.montant)}</li>`).join('')}</ul></details>`).join('') || '<p class="msg">Aucune commande Shopify pour cette période.</p>'}
+          <form method="post" action="/equipe/indicateurs/maj" class="nav" style="margin-top:12px"><button>Relire les commandes Shopify</button></form></details>
+      </section>
+
+      <footer><span class="sig">Rien à prouver</span><span>Réservations, soins et stations : en direct · ventes et paie : rapport de gestion, chaque nuit</span></footer>
+    </div>`, { equipe: true });
   }
   // ---------- Calendrier des opérations et soins nocturnes ----------
   const ETAT_COURT = { 'Clarté mentale': 'Clarté', 'Recharge & Vitalité': 'Recharge', 'Calme & Régulation': 'Calme', 'Ancrage & Équilibre': 'Ancrage', 'Optimisation & Performance': 'Performance' };
@@ -690,6 +985,79 @@ function createApp(db) {
       <p class="muted">Chaque case : clients du jour sur ${s.places_par_jour} places, parcours et états, soins nocturnes (un rond par espace, plein = pris), soins de bio-optimisation et départs du matin. Cliquez une journée pour tout le détail.</p>
       <div class="cal">${['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map((x) => `<div class="cal-h">${x}</div>`).join('')}${cartes}</div>`, { equipe: true });
   }
+  // ---------- Grilles d'occupation (parcours et soins), même modèle que les soins nocturnes ----------
+  // Capacités modifiables : places par jour (parcours) et soins par jour (90 min et 45 min)
+  function capacites() {
+    const s = settings(db);
+    const c = s.capacite_soins && typeof s.capacite_soins === 'object' ? s.capacite_soins : {};
+    return { places: Number(s.places_par_jour) || 12, c90: Number(c.c90) > 0 ? Number(c.c90) : 4, c45: Number(c.c45) > 0 ? Number(c.c45) : 6 };
+  }
+  // Part de la journée de soins prise par un soin : 90 min = 1/capacité 90 ; 45 min = 1/capacité 45
+  const chargeSoin = (duree, cap) => (Number(duree) >= 90 ? 1 / cap.c90 : 1 / cap.c45);
+  const pctTxt = (x) => `${Math.round(x * 100)} %`;
+  function grille({ jours, ouverts, lignes, pied, piedLabel = 'Occupation' }) {
+    const tete = jours.map((d) => { const x = new Date(d + 'T12:00:00Z'); return `<th>${['D', 'L', 'M', 'M', 'J', 'V', 'S'][x.getUTCDay()]}<br>${x.getUTCDate()}</th>`; }).join('');
+    const corps = lignes.map((l) => `<tr><td>${esc(l.nom)}</td>${jours.map((d) => { const n = l.n(d); const ferme = !ouverts.includes(d);
+      return n ? `<td class="pris"><a href="/equipe?date=${d}" title="${esc(l.nom)} : ${n}">${n}</a></td>` : `<td class="${ferme ? 'ferme' : ''}"></td>`; }).join('')}<td><b>${jours.reduce((t, d) => t + l.n(d), 0)}</b></td></tr>`).join('');
+    const bas = `<tr><td>${piedLabel}</td>${jours.map((d) => `<td class="taux">${ouverts.includes(d) ? pied(d) : '<span class="muted">fermé</span>'}</td>`).join('')}<td></td></tr>`;
+    return `<div class="noc"><table><thead><tr><th>Type</th>${tete}<th>Total</th></tr></thead><tbody>${corps}${bas}</tbody></table></div>`;
+  }
+  const navPeriode = (base, debut) => `<div class="cal-nav"><a class="btn btn--line btn--sm" href="${base}?du=${L.addDays(debut, -30)}">← 30 jours</a>
+      <a class="btn btn--line btn--sm" href="${base}">Aujourd’hui</a>
+      <a class="btn btn--line btn--sm" href="${base}?du=${L.addDays(debut, 30)}">30 jours →</a></div>`;
+  function joursOuvertsDe(jours) { const s = settings(db); return jours.filter((d) => s.jours_ouverts.includes(L.weekday(d)) && !L.jour(db, d).bloque); }
+
+  function pageParcours(duParam, msg) {
+    const cap = capacites();
+    const debut = ISO.test(duParam || '') ? duParam : L.today();
+    const jours = Array.from({ length: 30 }, (_, i) => L.addDays(debut, i));
+    const ouverts = joursOuvertsDe(jours);
+    const rows = db.prepare(`SELECT r.date, r.produit, r.personnes, p.nom produit_nom, p.compte_place FROM reservations r JOIN produits p ON p.handle = r.produit
+      WHERE r.statut = 'confirmee' AND p.compte_place = 1 AND r.date >= ? AND r.date <= ?`).all(jours[0], jours[29]);
+    const groupe = (r) => { const pr = ST.PROFONDEUR[r.produit]; if (pr) return ST.NOM_PROF[pr]; if (/momentum|living/.test(r.produit)) return 'Momentum et Living'; if (/^ancien-/.test(r.produit)) return 'Anciens forfaits'; return 'Autres'; };
+    const ordre = ['Découverte', 'Exploration', 'Signature', 'Immersion', 'VIP', 'Momentum et Living', 'Anciens forfaits', 'Autres'];
+    const t = {}; for (const r of rows) { const g = groupe(r); t[g] = t[g] || {}; t[g][r.date] = (t[g][r.date] || 0) + (r.personnes || 1); }
+    const parJour = (d) => ordre.reduce((s, g) => s + ((t[g] || {})[d] || 0), 0);
+    const lignes = ordre.filter((g) => t[g]).map((g) => ({ nom: g, n: (d) => (t[g] || {})[d] || 0 }));
+    const clients = rows.reduce((s, r) => s + (r.personnes || 1), 0);
+    const offertes = ouverts.length * cap.places;
+    return page('Parcours', `${CSS_CAL}<p class="lbl">Opérations</p><h1>Parcours · journées réservées</h1>${msg ? `<p class="ok">${esc(msg)}</p>` : ''}
+      ${navPeriode('/equipe/parcours', debut)}
+      <div class="kpis"><div class="kpi"><span class="lbl">Clients réservés</span><b>${clients}</b></div><div class="kpi"><span class="lbl">Places offertes</span><b>${offertes}</b><span class="kpi-e">${ouverts.length} jours ouverts × ${cap.places}</span></div><div class="kpi"><span class="lbl">Taux d’occupation</span><b>${offertes ? pctTxt(clients / offertes) : '—'}</b></div></div>
+      ${grille({ jours, ouverts, lignes: lignes.length ? lignes : [{ nom: 'Aucune réservation', n: () => 0 }], pied: (d) => { const n = parJour(d); return `${n}/${cap.places}<br><span class="muted">${pctTxt(n / cap.places)}</span>`; } })}
+      <p class="muted">Du ${esc(L.longDate(jours[0]))} au ${esc(L.longDate(jours[29]))}. Chaque case = nombre de personnes ; cliquez pour ouvrir la journée. Les soins seuls et les nuits seules ne prennent pas de place.</p>
+      <form method="post" action="/equipe/capacites" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><input type="hidden" name="retour" value="/equipe/parcours?du=${debut}">
+        <div><label style="margin-top:0">Capacité : places par jour</label><input type="number" name="places" min="1" max="60" value="${cap.places}" style="width:110px"></div>
+        <button class="btn btn--line" style="margin:0">Enregistrer la capacité</button>
+        <span class="muted">Sert au maximum de réservations en ligne et au taux d’occupation (aussi dans les Indicateurs).</span></form>`, { equipe: true });
+  }
+
+  function grilleSoins(debut) {
+    const cap = capacites();
+    const jours = Array.from({ length: 30 }, (_, i) => L.addDays(debut, i));
+    const ouverts = joursOuvertsDe(jours);
+    const so = db.prepare(`SELECT date, type, duree, vente FROM soins WHERE statut = 'confirme' AND date >= ? AND date <= ?`).all(jours[0], jours[29]);
+    const court = (ty) => (/cr[aâ]nio/i.test(ty) ? 'Crânio' : /perf/i.test(ty) ? 'Neuro Performance' : /neuro/i.test(ty) ? 'Neuro Régulation' : ty);
+    const noms = []; for (const ty of ['Crânio', 'Neuro Régulation', 'Neuro Performance']) for (const du of [45, 90]) noms.push([ty, du]);
+    const t = {}; const charge = {};
+    for (const x of so) { const k = court(x.type) + ' ' + (Number(x.duree) >= 90 ? 90 : 45); t[k] = t[k] || {}; t[k][x.date] = (t[k][x.date] || 0) + 1; charge[x.date] = (charge[x.date] || 0) + chargeSoin(x.duree, cap); }
+    const lignes = noms.map(([ty, du]) => ty + ' ' + du).map((k) => ({ nom: k + ' min', n: (d) => (t[k] || {})[d] || 0 }));
+    const n90 = so.filter((x) => Number(x.duree) >= 90).length; const n45 = so.length - n90;
+    const totalCharge = so.reduce((s, x) => s + chargeSoin(x.duree, cap), 0);
+    return `<h2>Occupation des soins · 30 jours</h2>
+      <div class="cal-nav"><a class="btn btn--line btn--sm" href="/equipe/soins?du=${L.addDays(debut, -30)}">← 30 jours</a><a class="btn btn--line btn--sm" href="/equipe/soins">Aujourd’hui</a><a class="btn btn--line btn--sm" href="/equipe/soins?du=${L.addDays(debut, 30)}">30 jours →</a></div>
+      <div class="kpis"><div class="kpi"><span class="lbl">Soins réservés</span><b>${so.length}</b><span class="kpi-e">${n90} de 90 min · ${n45} de 45 min</span></div>
+        <div class="kpi"><span class="lbl">Capacité</span><b>${ouverts.length} jours</b><span class="kpi-e">${cap.c90} soins de 90 min ou ${cap.c45} de 45 min par jour</span></div>
+        <div class="kpi"><span class="lbl">Taux d’occupation</span><b>${ouverts.length ? pctTxt(totalCharge / ouverts.length) : '—'}</b></div>
+        <div class="kpi"><span class="lbl">Vendus sur place</span><b>${so.filter((x) => x.vente).length}</b><span class="kpi-e">${so.filter((x) => x.vente === 'ajout').length} ajoutés · ${so.filter((x) => x.vente === 'echange').length} échangés contre une station</span></div></div>
+      ${grille({ jours, ouverts, lignes, piedLabel: 'Occupation', pied: (d) => { const c = charge[d] || 0; const n = Object.values(t).reduce((s, x) => s + (x[d] || 0), 0); return `${n}<br><span class="muted">${pctTxt(c)}</span>`; } })}
+      <form method="post" action="/equipe/capacites" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><input type="hidden" name="retour" value="/equipe/soins?du=${debut}">
+        <div><label style="margin-top:0">Capacité : soins de 90 min par jour</label><input type="number" name="c90" min="1" max="30" value="${cap.c90}" style="width:110px"></div>
+        <div><label style="margin-top:0">Capacité : soins de 45 min par jour</label><input type="number" name="c45" min="1" max="40" value="${cap.c45}" style="width:110px"></div>
+        <button class="btn btn--line" style="margin:0">Enregistrer la capacité</button>
+        <span class="muted">Un soin de 90 min prend 1/${cap.c90} de la journée, un soin de 45 min 1/${cap.c45}. Sert aussi aux Indicateurs.</span></form>`;
+  }
+
   function pageNocturnes(duParam) {
     const s = settings(db);
     const debut = /^\d{4}-\d{2}-\d{2}$/.test(duParam || '') ? duParam : L.today();
@@ -721,6 +1089,24 @@ function createApp(db) {
     try { return new Date(utc.replace(' ', 'T') + 'Z').toLocaleString('fr-CA', { timeZone: L.TZ, dateStyle: 'medium', timeStyle: 'short' }); } catch { return utc; }
   }
 
+  // Profondeur + état côte à côte (Valérie, 9 déc. 2026) : la profondeur d'abord, groupée ; l'état obligatoire pour un parcours
+  const ETATS_LISTE = ['Clarté mentale', 'Recharge & Vitalité', 'Calme & Régulation', 'Ancrage & Équilibre', 'Optimisation & Performance'];
+  function champsProfondeurEtat(produits, produitChoisi, etatChoisi) {
+    const nouv = ['ankhora-decouverte', 'ankhora-exploration', 'ankhora-signature', 'ankhora-immersion', 'parcours-alta-vip'];
+    const visites = ['ankhora-momentum', 'ankhora-living', 'soin-seul', 'ankhora-soin', 'nuit-seule'];
+    const o = (p) => `<option value="${esc(p.handle)}" ${p.handle === produitChoisi ? 'selected' : ''}>${esc(p.nom)}</option>`;
+    const par = (hs) => hs.map((h) => produits.find((p) => p.handle === h)).filter(Boolean);
+    const anciens = produits.filter((p) => !nouv.includes(p.handle) && !visites.includes(p.handle));
+    const id = 'pe' + Math.random().toString(36).slice(2, 8);
+    return `<div><label>Profondeur du parcours</label><select name="produit" id="${id}-p" required>
+        ${produitChoisi ? '' : '<option value="" selected disabled>Choisir : Découverte, Exploration, Signature…</option>'}
+        <optgroup label="Parcours (profondeur)">${par(nouv).map(o).join('')}</optgroup>
+        <optgroup label="Visites, soins et nuits">${par(visites).map(o).join('')}</optgroup>
+        ${anciens.length ? `<optgroup label="Anciens forfaits (ALTA, promos)">${anciens.map((p) => `<option value="${esc(p.handle)}" ${p.handle === produitChoisi ? 'selected' : ''}>${esc(p.nom)} · ancien forfait</option>`).join('')}</optgroup>` : ''}</select></div>
+      <div><label>État <span class="muted" id="${id}-r"></span></label><select name="etat" id="${id}-e"><option value=""></option>${ETATS_LISTE.map((e) => `<option ${e === etatChoisi ? 'selected' : ''}>${esc(e)}</option>`).join('')}</select></div>
+      <script>(function(){var p=document.getElementById('${id}-p'),e=document.getElementById('${id}-e'),r=document.getElementById('${id}-r'),A=${JSON.stringify(nouv)};function m(){var oblig=A.indexOf(p.value)>=0;e.required=oblig;r.textContent=oblig?'(obligatoire)':'';}p.addEventListener('change',m);m();})();</script>`;
+  }
+
   function pageJournee(date, msg, err) {
     const j = L.journee(db, date);
     const s = settings(db);
@@ -736,7 +1122,7 @@ function createApp(db) {
     const enc = j.encadrement;
     const rows = j.rows.map((r) => `<tr>
       <td><b>${esc(r.nom)}</b>${r.personnes > 1 ? ` <span class="pill">${r.personnes} pers.</span>` : ''}<br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
-      <td>${esc(r.produit_nom)}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${R.deReservation(db, r.id).map((x) => `<br><span class="pill">${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}</span>`).join('')}</td>
+      <td>${esc(r.produit_nom)}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${blocNova(r, '/equipe?date=' + date)}${R.deReservation(db, r.id).map((x) => `<br><span class="pill">${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}</span>`).join('')}</td>
       <td>${r.plage ? `<span class="pill">${esc(r.plage)}</span>` : ''}${r.espace_nom ? `<span class="pill pill--e">${esc(r.espace_nom)}</span>` : ''}${r.compte_place ? '' : '<span class="pill">hors des places</span>'}${r.hors_capacite ? '<span class="pill pill--e">ajout manuel</span>' : ''}</td>
       <td>${esc(r.commande || '')}<br><span class="muted">${r.source === 'client' ? 'en ligne' : 'équipe'}</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
       <td><a class="btn btn--line btn--sm" href="/equipe/modifier?id=${r.id}">Modifier</a> ${r.courriel ? `<form style="display:inline" method="post" action="/equipe/confirmation"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="btn btn--line btn--sm" title="${r.confirmation_le ? 'Déjà envoyée le ' + esc(heureLocale(r.confirmation_le)) : 'Pas encore envoyée'}">${r.confirmation_le ? 'Renvoyer la confirmation' : 'Envoyer la confirmation'}</button></form> ` : ''}<form style="display:inline" method="post" action="/equipe/annuler" onsubmit="return confirm('Annuler cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="btn btn--line btn--sm">Annuler</button></form></td></tr>`).join('');
@@ -768,12 +1154,12 @@ function createApp(db) {
       <form method="post" action="/equipe/reserver" class="card">
         <div class="row2">
           <div><label>Date</label><input type="date" name="date" value="${date}" required></div>
-          <div><label>Parcours</label><select name="produit">${produits.map((p) => `<option value="${esc(p.handle)}">${esc(p.nom)}</option>`).join('')}</select></div>
           <div><label>Nom</label><input name="nom" required></div>
+          ${champsProfondeurEtat(produits, '', '')}
           <div><label>Téléphone</label><input name="telephone"></div>
           <div><label>Courriel</label><input name="courriel" type="email"></div>
           <div><label>Nombre de personnes</label><input name="personnes" type="number" min="1" max="20" value="1"></div>
-          <div><label>État</label><select name="etat"><option value=""></option>${['Clarté mentale', 'Recharge & Vitalité', 'Calme & Régulation', 'Ancrage & Équilibre', 'Optimisation & Performance'].map((e) => `<option>${esc(e)}</option>`).join('')}</select></div>${selPlage('')}
+${selPlage('')}
           <div><label>Espace de nuit (Immersion, VIP)</label><select name="espace"><option value="">Le premier libre</option>${esp.map((e) => `<option>${esc(e.nom)}</option>`).join('')}</select></div>
           <div><label>Numéro de commande</label><input name="commande" placeholder="AK1001"></div>
           <div><label>Note</label><input name="note"></div>
@@ -786,6 +1172,30 @@ function createApp(db) {
   }
 
   // ---------- Soins ----------
+  // Formulaire « Ajouter un soin » (journée et onglet Soins) : vendu d'avance, ajouté sur place ou échangé contre une station
+  function formAjoutSoin(date, retour, clients, th, extra = '') {
+    const id = 'as-' + date + '-' + retour;
+    return `<details style="margin-top:12px" id="${retour === 'journee' ? 'ajout-soin' : 'ajout-' + date}"><summary class="btn btn--sm" style="display:inline-block;cursor:pointer">+ Ajouter un soin</summary>
+      <form method="post" action="/equipe/soins/ajouter" style="margin-top:10px" class="f-soin" id="${id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="${retour}">${extra}
+        <div class="row2">
+          <div><label>Soin</label><select name="type">${S.TYPES.map((t) => `<option>${esc(t)}</option>`).join('')}</select></div>
+          <div><label>Durée</label><select name="duree">${S.DUREES.map((d) => `<option value="${d}">${d} min</option>`).join('')}</select></div>
+          <div><label>Comment il a été vendu</label><select name="vente"><option value="ajout">Ajouté sur place (vente additionnelle)</option><option value="echange">Échangé contre une station du parcours</option><option value="">Réservé d’avance ou prépayé</option></select></div>
+          <div class="si-echange"><label>Station remplacée</label><select name="station_remplacee"><option value="">Je ne sais pas</option>${ST.ORDRE.map((k) => `<option value="${k}">${esc(ST.ST[k])}</option>`).join('')}</select></div>
+          <div><label>Montant payé (supplément), avant taxes</label><input name="supplement" inputmode="decimal" placeholder="ex. 120"></div>
+          <div><label>Client</label><input name="client" list="clients-${id}" required placeholder="Nom du client"><datalist id="clients-${id}">${clients.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
+          <div><label>Thérapeute qui l’a fait</label><select name="therapeute"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
+          <div><label>Numéro de commande (facultatif)</label><input name="commande" placeholder="#AK1003"></div>
+          <div><label>Heure (facultatif)</label><input name="heure" placeholder="13h00"></div>
+        </div>
+        <button class="btn">Ajouter ce soin</button> <span class="muted">Un soin par envoi.</span>
+      </form></details>
+      <script>(function(){var f=document.getElementById(${JSON.stringify(id)});if(!f)return;var P=${JSON.stringify({ c: S.PRIX.cranio, n: S.PRIX.neuro, rc: S.RABAIS_ECHANGE.cranio, rn: S.RABAIS_ECHANGE.neuro })};
+        function maj(){var cr=/cr[aâ]nio/i.test(f.type.value),d=f.duree.value,v=f.vente.value;f.querySelector('.si-echange').style.display=v==='echange'?'':'none';
+          var prix=(cr?P.c:P.n)[d]-(v==='echange'?(cr?P.rc:P.rn)[d]:0);if(!f.supplement.dataset.touche)f.supplement.value=v?prix:'';}
+        f.supplement.addEventListener('input',function(){f.supplement.dataset.touche=1;});['type','duree','vente'].forEach(function(n){f[n].addEventListener('change',maj);});maj();})();</script>`;
+  }
+
   function blocSoins(date) {
     const soins = S.duJour(db, date);
     const dispo = S.dispo(db, date);
@@ -794,18 +1204,7 @@ function createApp(db) {
     return `<div class="card"><p class="lbl">Soins du jour · <a href="/equipe/soins?du=${date}">gérer</a></p>
       ${soins.map((so) => `<span class="pill ${so.therapeute ? '' : 'pill--e'}">${esc(so.heure || '')} ${esc(so.type)} ${so.duree} min · ${esc(so.client)} · ${esc(so.therapeute || 'à assigner')}</span>`).join(' ') || '<span class="muted">Aucun soin.</span>'}
       ${dispo.length ? `<p class="muted" style="margin-top:8px">Thérapeutes : ${dispo.map((t) => `${esc(t.nom)} (${t.moment}) ${t.assignes}/${t.max_par_jour}`).join(' · ')}</p>` : ''}
-      <details style="margin-top:12px" id="ajout-soin"><summary class="btn btn--sm" style="display:inline-block;cursor:pointer">+ Ajouter un soin vendu sur place</summary>
-      <form method="post" action="/equipe/soins/ajouter" style="margin-top:10px"><input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="journee">
-        <div class="row2">
-          <div><label>Soin</label><select name="type">${S.TYPES.map((t) => `<option>${esc(t)}</option>`).join('')}</select></div>
-          <div><label>Durée</label><select name="duree">${S.DUREES.map((d) => `<option value="${d}">${d} min</option>`).join('')}</select></div>
-          <div><label>Client</label><input name="client" list="clients-${date}" required placeholder="Nom du client"><datalist id="clients-${date}">${clients.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
-          <div><label>Thérapeute qui l'a fait</label><select name="therapeute"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
-          <div><label>Numéro de commande (facultatif)</label><input name="commande" placeholder="#AK1003"></div>
-          <div><label>Heure (facultatif)</label><input name="heure" placeholder="13h00"></div>
-        </div>
-        <button class="btn">Ajouter ce soin</button> <span class="muted">Un soin par envoi : pour 2 soins, ajoutez-les l'un après l'autre.</span>
-      </form></details></div>`;
+      ${formAjoutSoin(date, 'journee', clients, th)}</div>`;
   }
 
   function pageSoins(du, jours, msg) {
@@ -815,24 +1214,39 @@ function createApp(db) {
       const d = L.addDays(du, i);
       const soins = S.duJour(db, d);
       const dispo = S.dispo(db, d);
-      if (!soins.length && !dispo.length) continue;
+      const ouvert = settings(db).jours_ouverts.includes(L.weekday(d)) && !L.jour(db, d).bloque;
+      if (!soins.length && !dispo.length && !ouvert) continue;
+      const clientsJour = [...new Set(L.journee(db, d).rows.map((r) => r.nom))];
       const cap = dispo.reduce((a, t) => a + t.max_par_jour, 0);
-      const rows = soins.map((so) => `<tr><td>${esc(so.heure || '')}</td><td><b>${esc(so.type)}</b> ${so.duree} min</td><td>${esc(so.client)}${so.commande ? `<br><span class="muted">${esc(so.commande)}</span>` : ''}${so.note ? `<br><span class="muted">${esc(so.note)}</span>` : ''}</td>
-        <td><form method="post" action="/equipe/soins/assigner" style="display:flex;gap:6px"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="du" value="${du}">
-          <select name="therapeute" onchange="this.form.submit()"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}" ${t.id === so.therapeute_id ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select></form></td>
-        <td><form method="post" action="/equipe/soins/annuler" onsubmit="return confirm('Annuler ce soin ?')"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="du" value="${du}"><button class="btn btn--line btn--sm">Annuler</button></form></td></tr>`).join('');
+      const rows = soins.map((so) => `<tr><td>${esc(so.heure || '')}</td><td><b>${esc(so.type)}</b> ${so.duree} min
+          <div class="vente-l"><select name="vente_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.vente || ''}" aria-label="Comment il a été vendu"><option value="">Réservé d’avance / prépayé</option><option value="ajout" ${so.vente === 'ajout' ? 'selected' : ''}>Ajouté sur place</option><option value="echange" ${so.vente === 'echange' ? 'selected' : ''}>Échangé contre une station</option></select>
+          <select name="station_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.station_remplacee || ''}" aria-label="Station remplacée"><option value="">Station remplacée ?</option>${ST.ORDRE.map((k) => `<option value="${k}" ${so.station_remplacee === k ? 'selected' : ''}>${esc(ST.ST[k])}</option>`).join('')}</select>
+          <input name="supp_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.supplement != null ? so.supplement : ''}" value="${so.supplement != null ? so.supplement : ''}" inputmode="decimal" placeholder="Montant $" aria-label="Montant payé avant taxes" data-prix="${S.prixVente(so.type, so.duree, 'ajout')}" data-prixe="${S.prixVente(so.type, so.duree, 'echange')}"></div></td><td>${esc(so.client)}${so.commande ? `<br><span class="muted">${esc(so.commande)}</span>` : ''}${so.note ? `<br><span class="muted">${esc(so.note)}</span>` : ''}</td>
+        <td><select name="th_${so.id}" form="assigner-tout" data-avant="${so.therapeute_id || ''}" class="th-sel"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}" ${t.id === so.therapeute_id ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select></td>
+        <td><form method="post" action="/equipe/soins/annuler" onsubmit="return confirm('Annuler ce soin ?')"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}"><button class="btn btn--line btn--sm">Annuler</button></form></td></tr>`).join('');
       blocs.push(`<div class="card"><h3>${esc(L.longDate(d))}</h3>
         <p class="muted">${soins.length} soin${soins.length > 1 ? 's' : ''}${cap ? ` sur ${cap} possibles` : ''} · ${dispo.length ? dispo.map((t) => `${esc(t.nom)} (${t.moment}) ${t.assignes}/${t.max_par_jour}`).join(' · ') : 'aucune thérapeute à l’horaire'}</p>
         ${soins.length > cap && cap ? '<p class="err">Plus de soins que de places chez les thérapeutes.</p>' : ''}
-        ${rows ? `<table><tr><th>Heure</th><th>Soin</th><th>Client</th><th>Thérapeute</th><th></th></tr>${rows}</table>` : ''}</div>`);
+        ${rows ? `<table><tr><th>Heure</th><th>Soin</th><th>Client</th><th>Thérapeute</th><th></th></tr>${rows}</table>` : `<p class="muted">Aucun soin${clientsJour.length ? ` · ${clientsJour.length} client${clientsJour.length > 1 ? 's' : ''} en parcours` : ''}.</p>`}
+        ${formAjoutSoin(d, 'soins', clientsJour, th, `<input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}">`)}</div>`);
     }
-    return page('Soins', `<p class="lbl">Soins de bio-optimisation</p><h1>Soins</h1>${msg ? `<p class="ok">${esc(msg)}</p>` : ''}
+    return page('Soins', `${CSS_CAL}<p class="lbl">Soins de bio-optimisation</p><h1>Soins</h1>${msg ? `<p class="ok">${esc(msg)}</p>` : ''}
+      ${grilleSoins(du)}
+      <h2 style="margin-top:36px">Les soins, jour par jour</h2>
       <form method="get" action="/equipe/soins" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
         <div><label style="margin-top:0">À partir du</label><input type="date" name="du" value="${du}"></div>
         <div><label style="margin-top:0">Période</label><select name="jours">${[[7, '1 semaine'], [14, '2 semaines'], [31, '1 mois'], [62, '2 mois'], [92, '3 mois']].map(([n, t]) => `<option value="${n}" ${n === jours ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-        <button class="btn btn--line" style="margin:0">Afficher</button></form>
+        <button class="btn btn--line" style="margin:0">Afficher</button>
+        <a class="btn btn--line btn--sm" style="margin:0" href="/equipe/soins?du=${L.today().slice(0, 8)}01&jours=31">Ce mois-ci, depuis le 1er</a></form>
       ${th.length ? '' : '<p class="err">Aucune thérapeute. Ajoutez-les dans Réglages → Thérapeutes, avec leurs jours et leur maximum de soins par jour.</p>'}
       ${blocs.join('') || '<p class="card">Aucun soin sur cette période.</p>'}
+      ${blocs.length ? `<form id="assigner-tout" method="post" action="/equipe/soins/assigner-tout" class="sauver-barre"><input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}">
+        <span id="th-modifs" class="muted">Thérapeutes et ventes sur place : changez, puis enregistrez une fois.</span><button class="btn">Enregistrer les changements</button></form>
+        <style>.sauver-barre{position:sticky;bottom:0;z-index:5;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fff;border:1px solid #D9CDBB;border-top:3px solid #C57B4E;border-radius:12px 12px 0 0;padding:12px 16px;margin-top:16px;box-shadow:0 -6px 18px rgba(26,23,20,.08)}.sauver-barre.change{border-top-color:#1A1714}.th-sel.change{border-color:#C57B4E;box-shadow:0 0 0 2px #C57B4E33}.vente-l{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.vente-l select,.vente-l input{width:auto;min-width:0;margin:0;font-size:13px;padding:6px 8px}.vente-l input{width:100px}</style>
+        <script>(function(){var f=document.getElementById('assigner-tout'),m=document.getElementById('th-modifs');function maj(){var n=0;document.querySelectorAll('.th-sel').forEach(function(x){var c=x.value!==x.getAttribute('data-avant');x.classList.toggle('change',c);if(c)n++;});f.classList.toggle('change',n>0);m.textContent=n?n+' changement'+(n>1?'s':'')+' à enregistrer':'Thérapeutes et ventes sur place : changez, puis enregistrez une fois.';}
+        document.querySelectorAll('.th-sel').forEach(function(x){x.addEventListener('change',maj);x.addEventListener('input',maj);});
+        document.querySelectorAll('.vente-l').forEach(function(l){var v=l.querySelector('select[name^=vente_]'),st=l.querySelector('select[name^=station_]'),m=l.querySelector('input');function aff(){st.style.display=v.value==='echange'?'':'none';m.style.display=v.value?'':'none';}
+          v.addEventListener('change',function(){if(v.value&&!m.value)m.value=v.value==='echange'?m.dataset.prixe:m.dataset.prix;if(v.value==='ajout'&&m.value===m.dataset.prixe)m.value=m.dataset.prix;if(v.value==='echange'&&m.value===m.dataset.prix)m.value=m.dataset.prixe;aff();maj();});aff();});window.addEventListener('beforeunload',function(e){if(f.classList.contains('change')&&!f._envoi){e.preventDefault();e.returnValue='';}});f.addEventListener('submit',function(){f._envoi=1;});})();</script>` : ''}
       <h2 style="margin-top:36px">Ajouter un soin</h2>
       <form method="post" action="/equipe/soins/ajouter" class="card"><input type="hidden" name="du" value="${du}"><div class="row2">
         <div><label>Date</label><input type="date" name="date" value="${du}" required></div>
@@ -900,12 +1314,12 @@ function createApp(db) {
       <form method="post" action="/equipe/modifier" class="card"><input type="hidden" name="id" value="${r.id}">
       <div class="row2">
         <div><label>Date</label><input type="date" name="date" value="${r.date}" required></div>
-        <div><label>Parcours</label><select name="produit">${produits.map((p) => `<option value="${esc(p.handle)}" ${p.handle === r.produit ? 'selected' : ''}>${esc(p.nom)}</option>`).join('')}</select></div>
         <div><label>Nom</label><input name="nom" value="${esc(r.nom)}" required></div>
+        ${champsProfondeurEtat(produits, r.produit, r.etat)}
         <div><label>Téléphone</label><input name="telephone" value="${esc(r.telephone || '')}"></div>
         <div><label>Courriel</label><input name="courriel" type="email" value="${esc(r.courriel || '')}"></div>
         <div><label>Nombre de personnes</label><input name="personnes" type="number" min="1" max="20" value="${r.personnes}"></div>
-        <div><label>État</label><select name="etat"><option value=""></option>${ETATS.map((e) => opt(e, r.etat)).join('')}</select></div>${selPlage(r.plage)}
+${selPlage(r.plage)}
         <div><label>Soin nocturne</label><select name="espace"><option value="">${cur ? 'Garder : ' + esc(cur.nom) : (L.produit(db, r.produit) || {}).nuit ? 'Le premier libre' : 'Aucun soin nocturne'}</option>${esp.map((e) => `<option>${esc(e.nom)}</option>`).join('')}${cur && !(L.produit(db, r.produit) || {}).nuit ? '<option value="__aucun">Retirer le soin nocturne</option>' : ''}</select></div>
         <div><label>Numéro de commande</label><input name="commande" value="${esc(r.commande || '')}"></div>
       </div>
@@ -1077,6 +1491,20 @@ function createApp(db) {
         if (!fs.existsSync(f)) return send(res, 404, 'Introuvable');
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
         return res.end(fs.readFileSync(f));
+      }
+      // Rapport de gestion → système : le script du Google Sheet envoie chaque nuit Mensuel, Paie et le Journal (même clé que les CSV)
+      if (p === '/api/rapport/feuille' && req.method === 'POST') {
+        const cle = String(url.searchParams.get('cle') || '');
+        const h = crypto.createHash('sha256').update(cle).digest('hex');
+        if (!crypto.timingSafeEqual(Buffer.from(h), Buffer.from(CLE_RAPPORT_SHA256))) return send(res, 403, 'Accès refusé');
+        let brut = '';
+        for await (const c of req) { brut += c; if (brut.length > 3e6) return send(res, 413, 'Trop gros'); }
+        let d;
+        try { d = JSON.parse(brut); } catch { return send(res, 400, 'JSON invalide'); }
+        const liste = (x) => (Array.isArray(x) ? x.slice(0, 2000) : []);
+        setSetting(db, 'feuille_rapport', { recu_le: new Date().toISOString().replace('T', ' ').slice(0, 19), maj: String(d.maj || ''), mensuel: liste(d.mensuel), paie: liste(d.paie), jours: liste(d.jours), historique: liste(d.historique), en_ligne: liste(d.en_ligne) });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, mensuel: liste(d.mensuel).length, paie: liste(d.paie).length, jours: liste(d.jours).length }));
       }
       // Rapport de gestion (Google Sheet, IMPORTDATA) : clients et soins par jour, en CSV, protégé par une clé
       if (p === '/api/rapport/soins.csv' || p === '/api/rapport/jours.csv' || p === '/api/rapport/caisse.csv') {
@@ -1324,10 +1752,29 @@ function createApp(db) {
           const msg = p.endsWith('/reception') ? `Réception notée (${n} plat${n > 1 ? 's' : ''}).` : p.endsWith('/compte') ? `Compte noté (${n} plat${n > 1 ? 's' : ''}).` : 'Plats mis à jour.';
           return redirect(res, '/equipe/inventaire?ok=' + encodeURIComponent(msg));
         }
-        if (p === '/equipe/indicateurs') return send(res, 200, pageIndicateurs(url.searchParams.get('mois')));
+        if (p === '/equipe/indicateurs') return send(res, 200, pageIndicateurs(Object.fromEntries(url.searchParams), moi));
+        if (p === '/equipe/stations' && req.method === 'POST') {
+          const f = req._f || {};
+          const r = db.prepare('SELECT * FROM reservations WHERE id = ?').get(Number(f.id));
+          const retour = /^\/equipe(\?[\w=&%.-]*)?$/.test(f.retour || '') ? f.retour : '/equipe';
+          if (!r) return redirect(res, retour);
+          const v = ST.novaDepuisFormulaire(f, r.personnes, r.etat);
+          if (v.err) return send(res, 400, page('Stations NOVA', `<h1>Stations NOVA</h1><p class="err">${esc(v.err)}</p><p><a href="${esc(retour)}">← Retour</a></p>`, { equipe: true }));
+          db.prepare('UPDATE reservations SET stations_nova = ? WHERE id = ?').run(JSON.stringify(v.nova), r.id);
+          return redirect(res, retour + (retour.includes('?') ? '&' : '?') + 'ok=' + encodeURIComponent('Stations NOVA enregistrées pour ' + r.nom + '.'));
+        }
         if (p === '/equipe/indicateurs/maj' && req.method === 'POST') { await synchroniser(); return redirect(res, '/equipe/indicateurs'); }
         if (p === '/equipe/calendrier') return send(res, 200, pageCalendrier(url.searchParams.get('du')));
         if (p === '/equipe/nocturnes') return send(res, 200, pageNocturnes(url.searchParams.get('du')));
+        if (p === '/equipe/parcours') return send(res, 200, pageParcours(url.searchParams.get('du'), url.searchParams.get('ok')));
+        if (p === '/equipe/capacites' && req.method === 'POST') {
+          const f = req._f || {};
+          const retour = /^\/equipe\/(parcours|soins)(\?du=\d{4}-\d{2}-\d{2})?$/.test(f.retour || '') ? f.retour : '/equipe/parcours';
+          const ent = (v, min, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
+          if (f.places !== undefined) { const n = ent(f.places, 1, 60); if (n) setSetting(db, 'places_par_jour', n); }
+          if (f.c90 !== undefined || f.c45 !== undefined) { const c = capacites(); const c90 = ent(f.c90, 1, 30) || c.c90; const c45 = ent(f.c45, 1, 40) || c.c45; setSetting(db, 'capacite_soins', { c90, c45 }); }
+          return redirect(res, retour + (retour.includes('?') ? '&' : '?') + 'ok=' + encodeURIComponent('Capacité enregistrée.'));
+        }
         if (p === '/equipe') {
           const d = url.searchParams.get('date');
           return send(res, 200, pageJournee(/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : L.today(), url.searchParams.get('ok')));
@@ -1424,6 +1871,7 @@ function createApp(db) {
         if (p === '/equipe/reserver' && req.method === 'POST') {
           const f = await body(req);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') || !(f.nom || '').trim()) return send(res, 400, pageJournee(L.today(), null, 'Date et nom obligatoires.'));
+          if (PARCOURS_AVEC_ETAT.includes(f.produit) && !ETATS_LISTE.includes(f.etat)) return send(res, 400, pageJournee(f.date, null, 'Choisissez l’état (Clarté, Recharge, Calme, Ancrage ou Performance) à côté de la profondeur.'));
           const r = L.reserver(db, {
             date: f.date, produit: f.produit, etat: f.etat, espaceNom: f.espace || null, nom: f.nom.trim(), courriel: f.courriel,
             telephone: f.telephone, commande: (f.commande || '').trim().toUpperCase() || null, personnes: Math.max(1, Math.min(20, Number(f.personnes) || 1)),
@@ -1444,6 +1892,7 @@ function createApp(db) {
           const f = await body(req);
           const id = Number(f.id);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') || !(f.nom || '').trim()) return redirect(res, '/equipe/modifier?id=' + id);
+          if (PARCOURS_AVEC_ETAT.includes(f.produit) && !ETATS_LISTE.includes(f.etat)) { const r0 = db.prepare('SELECT * FROM reservations WHERE id = ?').get(id); return send(res, 400, pageModifier(r0 || { id, nom: f.nom, date: f.date }, 'Choisissez l’état à côté de la profondeur.')); }
           const v = L.modifier(db, id, {
             date: f.date, produit: f.produit, etat: f.etat, espaceNom: f.espace || null, nom: f.nom.trim(), courriel: f.courriel,
             telephone: f.telephone, commande: (f.commande || '').trim().toUpperCase(), personnes: f.personnes, note: f.note, plage: f.plage || null,
@@ -1499,9 +1948,34 @@ function createApp(db) {
         if (p === '/equipe/soins/ajouter' && req.method === 'POST') {
           const f = await body(req);
           if (/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') && (f.client || '').trim() && S.TYPES.includes(f.type))
-            S.ajouter(db, { date: f.date, heure: (f.heure || '').slice(0, 10), type: f.type, duree: f.duree, client: f.client.trim(), therapeute_id: Number(f.therapeute) || null, commande: (f.commande || '').toUpperCase(), note: f.note });
-          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Soin ajouté. Pour un autre soin, cliquez de nouveau sur « + Ajouter un soin vendu sur place ».')}#ajout-soin`);
-          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.date || f.du || '')}&ok=${encodeURIComponent('Soin ajouté.')}`);
+            S.ajouter(db, { date: f.date, heure: (f.heure || '').slice(0, 10), type: f.type, duree: f.duree, client: f.client.trim(), therapeute_id: Number(f.therapeute) || null, commande: (f.commande || '').toUpperCase(), note: f.note,
+              vente: f.vente, supplement: String(f.supplement || '').replace(',', '.').replace(/[^\d.]/g, ''), station_remplacee: f.vente === 'echange' && ST.ST[f.station_remplacee] ? f.station_remplacee : null,
+              reservation_id: (db.prepare("SELECT id FROM reservations WHERE date = ? AND statut = 'confirmee' AND lower(nom) = lower(?) LIMIT 1").get(f.date, f.client.trim()) || {}).id || null });
+          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Soin ajouté. Pour un autre soin, cliquez de nouveau sur « + Ajouter un soin ».')}#ajout-soin`);
+          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || f.date || '')}&jours=${Math.min(92, Math.max(1, Number(f.jours) || 14))}&ok=${encodeURIComponent('Soin ajouté.')}`);
+        }
+        if (p === '/equipe/soins/assigner-tout' && req.method === 'POST') {
+          const f = req._f || {}; let n = 0;
+          for (const [k, v] of Object.entries(f)) {
+            const m = /^th_(\d+)$/.exec(k); if (!m) continue;
+            const so = db.prepare('SELECT therapeute_id FROM soins WHERE id = ?').get(Number(m[1]));
+            const nv = Number(v) || null;
+            if (so && (so.therapeute_id || null) !== nv) { S.assigner(db, Number(m[1]), nv); n++; }
+          }
+          for (const [k, v] of Object.entries(f)) {
+            const m = /^vente_(\d+)$/.exec(k); if (!m) continue;
+            const id = Number(m[1]);
+            const so = db.prepare('SELECT vente, supplement, station_remplacee FROM soins WHERE id = ?').get(id); if (!so) continue;
+            const vente = ['ajout', 'echange'].includes(v) ? v : null;
+            const st = vente === 'echange' && ST.ST[f['station_' + id]] ? f['station_' + id] : null;
+            const brut = String(f['supp_' + id] || '').replace(',', '.').replace(/[^\d.]/g, '');
+            const supp = vente && brut !== '' && isFinite(Number(brut)) ? Number(brut) : null;
+            if ((so.vente || null) !== vente || (so.station_remplacee || null) !== st || (so.supplement == null ? null : Number(so.supplement)) !== supp) {
+              db.prepare('UPDATE soins SET vente = ?, station_remplacee = ?, supplement = ? WHERE id = ?').run(vente, st, supp, id); n++;
+            }
+          }
+          const jr = Math.min(92, Math.max(1, Number(f.jours) || 14));
+          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&jours=${jr}&ok=${encodeURIComponent(n ? `Changements enregistrés (${n} changement${n > 1 ? 's' : ''}).` : 'Aucun changement.')}`);
         }
         if (p === '/equipe/soins/assigner' && req.method === 'POST') {
           const f = await body(req); S.assigner(db, Number(f.id), Number(f.therapeute) || null);
@@ -1509,7 +1983,7 @@ function createApp(db) {
         }
         if (p === '/equipe/soins/annuler' && req.method === 'POST') {
           const f = await body(req); S.annuler(db, Number(f.id));
-          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&ok=${encodeURIComponent('Soin annulé.')}`);
+          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&jours=${Math.min(92, Math.max(1, Number(f.jours) || 14))}&ok=${encodeURIComponent('Soin annulé.')}`);
         }
         if (p === '/equipe/cuisine') {
           const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
