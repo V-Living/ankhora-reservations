@@ -35,6 +35,8 @@ details.gerer form{margin-top:10px;display:grid;gap:8px;min-width:220px}
 .cl-etat{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--s);font-family:'Source Serif 4',Georgia,serif;font-size:19px;color:var(--c);cursor:pointer}
 .cl-etat input{width:20px;height:20px;accent-color:var(--e);margin:0}
 .map{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.kpis{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 16px}.kpi{background:#fff;border:1px solid #D9CDBB;border-radius:12px;padding:10px 14px;min-width:140px}.kpi b{display:block;font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:26px}.kpi-e{display:block;font-size:12px;color:#7A716A}
+.dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px 18px;margin:0}.dl dt{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#7A716A}.dl dd{margin:2px 0 0}
 .tscroll{overflow-x:auto;-webkit-overflow-scrolling:touch}.tscroll table{min-width:640px}
 @media (max-width:700px){.cherche{order:3;max-width:none;flex-basis:100%}}
 .wrap{max-width:980px;margin:0 auto;padding:36px 20px 64px}

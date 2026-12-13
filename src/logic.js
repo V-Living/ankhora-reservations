@@ -117,7 +117,7 @@ function reserver(db, r) {
   const v = verifier(db, r.date, r.produit, { personnes: r.personnes, espaceNom: r.espaceNom, horsCapacite: r.horsCapacite, nuit: r.nuit });
   if (!v.ok) return v;
   if (r.ligne_id) {
-    const deja = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut = 'confirmee'`).get(r.ligne_id).n;
+    const deja = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`).get(r.ligne_id).n;
     if (deja + (r.personnes || 1) > (r.quantite || 1)) return { ok: false, raison: deja ? 'Ce parcours est déjà réservé.' : 'Il n’y a pas assez de parcours dans cette commande pour ce nombre de personnes.' };
   }
   const info = db.prepare(`INSERT INTO reservations
@@ -137,8 +137,12 @@ function journee(db, date) {
   const departs = db.prepare(`
     SELECT r.nom, e.nom espace_nom FROM reservations r JOIN espaces e ON e.id = r.espace_id
     WHERE r.date = ? AND r.statut = 'confirmee'`).all(addDays(date, -1));
+  // Annulées et absences du jour (V5) : visibles en bas de la journée, hors des places
+  const annulees = db.prepare(`
+    SELECT r.*, p.nom produit_nom FROM reservations r JOIN produits p ON p.handle = r.produit
+    WHERE r.date = ? AND r.statut IN ('annulee', 'absent') ORDER BY r.annule_le`).all(date);
   const n = occupation(db, date);
-  return { date, rows, departs, n, places: settings(db).places_par_jour, encadrement: encadrement(db, n), jour: jour(db, date) };
+  return { date, rows, annulees, departs, n, places: settings(db).places_par_jour, encadrement: encadrement(db, n), jour: jour(db, date) };
 }
 
 // Import de l'ancien tableau : { produits:[], reservations:[], jours:[] }. Sans doublons (clé cle).
@@ -224,4 +228,29 @@ function plages(db, handle, date) {
   });
 }
 
-module.exports = { plages, rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };
+/** Annule une réservation ou la marque absente (V5). motif : 'annulee' ou 'absent'. */
+function annuler(db, id, motif, qui) {
+  const statut = motif === 'absent' ? 'absent' : 'annulee';
+  db.prepare(`UPDATE reservations SET statut = ?, annule_le = datetime('now'), annule_par = ? WHERE id = ? AND statut IN ('confirmee', 'annulee', 'absent')`).run(statut, qui || null, id);
+  return statut;
+}
+/** Remet une réservation annulée par erreur, si la journée a encore la place (ou si on passe outre) */
+function retablir(db, id, horsCapacite) {
+  const r = db.prepare(`SELECT * FROM reservations WHERE id = ? AND statut IN ('annulee', 'absent')`).get(id);
+  if (!r) return { ok: false, raison: 'Réservation introuvable.' };
+  const v = verifier(db, r.date, r.produit, { personnes: r.personnes || 1, horsCapacite, nuit: Boolean(r.espace_id) });
+  if (!v.ok) return v;
+  db.prepare(`UPDATE reservations SET statut = 'confirmee', annule_le = NULL, annule_par = NULL WHERE id = ?`).run(id);
+  return { ok: true };
+}
+/** Annulations et absences sur une période, pour l'onglet Annulations (V5) */
+function annulations(db, du, au) {
+  const rows = db.prepare(`SELECT r.*, p.nom produit_nom, p.compte_place FROM reservations r JOIN produits p ON p.handle = r.produit
+    WHERE r.date BETWEEN ? AND ? AND r.statut IN ('annulee', 'absent') ORDER BY r.date DESC, r.id DESC`).all(du, au);
+  const prevues = db.prepare(`SELECT COALESCE(SUM(MAX(r.personnes, 1)), 0) n FROM reservations r JOIN produits p ON p.handle = r.produit
+    WHERE r.date BETWEEN ? AND ? AND r.statut IN ('confirmee', 'annulee', 'absent') AND p.compte_place = 1`).get(du, au).n;
+  const pers = (st) => rows.filter((r) => r.statut === st && r.compte_place).reduce((t, r) => t + Math.max(r.personnes || 1, 1), 0);
+  return { rows, prevues, annulees: pers('annulee'), absents: pers('absent') };
+}
+
+module.exports = { annuler, retablir, annulations, plages, rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };

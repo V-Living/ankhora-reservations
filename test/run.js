@@ -639,6 +639,134 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.ok(html.includes('Les technologies') && !html.includes('Qui a gagné quoi') && !html.includes('nova-pop'), 'soutien : sans la paie ni la fenêtre');
   }
 
+  // Ambassadeurs : inscription, lien, attribution par attribut de panier, points, portail, admin
+  const AM = require('../src/ambassadeurs');
+  const V2 = require('../src/ventes');
+  assert.strictEqual(V2.codeAmbassadeur([{ key: 'ambassadeur', value: 'marie7k2' }]), 'MARIE7K2', 'code lu dans le panier');
+  assert.strictEqual(V2.codeAmbassadeur([{ key: 'autre', value: 'x' }]), '', 'pas de code');
+  html = await (await fetch(base + '/ambassadeur')).text();
+  assert.ok(html.includes('Deviens ambassadeur Ankhora') && html.includes('10 %'), 'page d’inscription');
+  r = await fetch(base + '/ambassadeur', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'prenom=Am%C3%A9lie&nom=Test&courriel=amelie%40ex.com&telephone=450+555-1234&mdp=motdepasse1' });
+  assert.strictEqual(r.status, 400, 'case à cocher obligatoire');
+  r = await fetch(base + '/ambassadeur', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'prenom=Am%C3%A9lie&nom=Test&courriel=amelie%40ex.com&telephone=450+555-1234&mdp=motdepasse1&accord=1' });
+  assert.strictEqual(r.status, 303, 'inscription');
+  const ckA = r.headers.get('set-cookie').split(';')[0];
+  const amb = db2.prepare("SELECT * FROM ambassadeurs WHERE courriel = 'amelie@ex.com'").get();
+  assert.ok(/^AMELIE[A-Z0-9]{3}$/.test(amb.code), 'code ' + amb.code);
+  r = await fetch(base + '/a/' + amb.code.toLowerCase(), { redirect: 'manual' });
+  assert.strictEqual(r.headers.get('location'), 'https://ankhora.care/?amb=' + amb.code, 'lien d’affiliation');
+  assert.strictEqual(AM.parId(db2, amb.id).clics, 1, 'clic compté');
+  const vIns = db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, client, sous_total, total, statut, courriel, ambassadeur) VALUES (?, '2026-12-08T15:00:00Z', '2026-12-08', 'en ligne', ?, ?, ?, ?, ?, ?)");
+  vIns.run('AK1101', 'Julie Tremblay', 499, 573.73, 'PAID', 'julie@ex.com', amb.code);
+  vIns.run('AK1102', 'Amélie Test', 299, 343.78, 'PAID', 'amelie@ex.com', amb.code);
+  vIns.run('AK1103', 'Paul Roy', 149.95, 172.4, 'PENDING', 'paul@ex.com', amb.code);
+  vIns.run('AK1104', 'Lise Roy', 199, 228.8, 'PAID', 'lise@ex.com', null);
+  let bl = AM.bilan(db2, AM.parId(db2, amb.id));
+  assert.strictEqual(bl.gagnes, 49.9, '10 % de 499 seulement (pas soi-même, pas en attente)');
+  html = await (await fetch(base + '/ambassadeur/portail', { headers: { cookie: ckA } })).text();
+  assert.ok(html.includes('49,9') && html.includes('Julie T.') && html.includes('Votre propre achat') && html.includes('AK1102') && html.includes('/a/' + amb.code), 'portail');
+  r = await fetch(base + '/equipe/ambassadeurs/attribuer', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `commande=ak1104&code=${amb.code}` });
+  assert.strictEqual(r.status, 303);
+  r = await fetch(base + '/equipe/ambassadeurs/ajuster', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${amb.code}&points=-5&note=Correction` });
+  bl = AM.bilan(db2, AM.parId(db2, amb.id));
+  assert.strictEqual(bl.solde, 64.8, 'attribution manuelle et ajustement : ' + bl.solde);
+  r = await fetch(base + '/ambassadeur/echanger', { method: 'POST', redirect: 'manual', headers: { cookie: ckA, 'content-type': 'application/x-www-form-urlencoded' }, body: 'points=5' });
+  html = await r.text();
+  assert.ok(r.status >= 400 && (html.includes('10 points') || html.includes('pas encore ouvert')), 'minimum d’échange ou Shopify absent');
+  html = await (await fetch(base + '/equipe/ambassadeurs', { headers: { cookie } })).text();
+  assert.ok(html.includes('Le lien d’inscription') && html.includes('Amélie') && html.includes('64,8'), 'onglet ambassadeurs');
+  r = await fetch(base + '/equipe/ambassadeurs/ajuster', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${amb.code}&points=100&note=x` });
+  assert.strictEqual(r.status, 403, 'soutien ne touche pas aux points');
+  r = await fetch(base + '/equipe/ambassadeurs/modifier', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `id=${amb.id}&faire=mdp` });
+  const tR = (await r.text()).match(/ambassadeur\/mdp\?t=([\w-]+)/)[1];
+  r = await fetch(base + '/ambassadeur/mdp', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `t=${tR}&mdp=nouveaumdp9` });
+  assert.strictEqual(r.status, 303, 'nouveau mot de passe');
+  r = await fetch(base + '/ambassadeur/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=AMELIE%40ex.com&mdp=nouveaumdp9' });
+  assert.strictEqual(r.status, 303, 'connexion ambassadeur');
+
+  // ---------- V5 : prospects (Meta et GoHighLevel), annulations et absences, 30 jours passés ----------
+  {
+    const PR = require('../src/prospects');
+    const X = require('../src/xlsx');
+    // Export Meta : UTF-16 avec tabulations, comme le fichier de la liste VIP
+    const meta = 'id\tcreated_time\tad_id\tad_name\tcampaign_name\tform_name\tis_organic\tplatform\tfirst_name\temail\tnuméro_de_téléphone\tlead_status\tQuel état te parle?\n'
+      + 'l:111\t2026-11-22T07:57:04-05:00\tag:1\t"03 · Votre fréquence"\t"LISTE VIP"\t"FORM VIP"\tfalse\tfb\tTestA\ta@ex.com\tp:+15145550001\tcomplete\tCalme\n'
+      + 'l:222\t2026-11-21T13:38:53-05:00\tag:1\t"04 · Présence"\t"LISTE VIP"\t"FORM VIP"\tfalse\tig\tTestB\tb@ex.com\tp:+15145550002\tcomplete\t\n';
+    const buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(meta, 'utf16le')]);
+    let rows = X.lire(buf, 'leads.csv');
+    assert.strictEqual(rows[0].length, 13, 'Meta : tabulations et UTF-16 lus');
+    let map = PR.deviner(rows[0]);
+    let { prospects } = PR.preparer(rows.slice(1), rows[0], map, { source: 'meta' });
+    assert.strictEqual(prospects[0].telephone, '+15145550001', 'préfixe p: retiré');
+    assert.strictEqual(prospects[0].externe_id, '111', 'préfixe l: retiré');
+    assert.strictEqual(prospects[0].date_source, '2026-11-22');
+    assert.deepStrictEqual(prospects[0].reponses, { 'Quel état te parle?': 'Calme' }, 'question du formulaire gardée, colonnes techniques ignorées');
+    assert.strictEqual(PR.apercu(db2, prospects).nouveaux, 2);
+    for (const x of prospects) PR.enregistrer(db2, x);
+    // Export GHL : même personne retrouvée par son téléphone, notes du setter et du closer ajoutées
+    const ghl = 'Contact Id,Full Name,Phone,Email,Pipeline Stage,Assigned To,Commentaire setter,Commentaire closer,Notes,Date Created\n'
+      + 'ghl9,TestA Tremblay,(514) 555-0001,,En contact,Juliette,"Rappeler mardi, intéressée par Calme",RDV avec Valérie le 3,Appel 2 min,2026-11-23\n';
+    rows = X.lire(Buffer.from(ghl), 'ghl.csv');
+    map = PR.deviner(rows[0]);
+    ({ prospects } = PR.preparer(rows.slice(1), rows[0], map, { source: 'ghl' }));
+    assert.strictEqual(PR.apercu(db2, prospects).maj, 1, 'GHL : retrouvée par téléphone');
+    PR.enregistrer(db2, prospects[0]); PR.enregistrer(db2, prospects[0]);
+    const tous = PR.lister(db2).rows;
+    assert.strictEqual(tous.length, 2, 'aucun doublon');
+    const fa = PR.fiche(db2, tous.find((x) => x.prenom === 'TestA').id);
+    assert.strictEqual(fa.courriel, 'a@ex.com', 'une case vide n’efface rien');
+    assert.strictEqual(fa.etape, 'En contact');
+    assert.strictEqual(fa.nom, 'Tremblay');
+    assert.deepStrictEqual(fa.historique.map((h) => h.type).sort(), ['closer', 'note', 'setter'], 'notes ajoutées une seule fois');
+    html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+    assert.ok(html.includes('TestA') && html.includes('En contact (1)'), 'onglet Prospects');
+    html = await (await fetch(base + '/equipe/prospects/fiche?id=' + fa.id, { headers: { cookie } })).text();
+    assert.ok(html.includes('Rappeler mardi') && html.includes('Quel état te parle?'), 'fiche du prospect');
+    r = await post('/equipe/prospects/note', { id: String(fa.id), type: 'appel', texte: 'Laissé un message' }, { cookie });
+    assert.strictEqual(fa.note_setter, 'Rappeler mardi, intéressée par Calme', 'note du setter dans son champ');
+    r = await post('/equipe/prospects/suivi', { id: String(fa.id), etape: 'Intéressé', assigne: 'Juliette', note_setter: 'Rappeler mardi', note_closer: 'Hésite sur le prix', achat: 'Signature', prochaine_etape: 'Envoyer le lien', suivi: '1', suivi_date: '2026-12-20' }, { cookie });
+    const fs2 = PR.fiche(db2, fa.id);
+    assert.deepStrictEqual([fs2.etape, fs2.note_closer, fs2.achat, fs2.prochaine_etape, fs2.suivi, fs2.suivi_date], ['Intéressé', 'Hésite sur le prix', 'Signature', 'Envoyer le lien', 1, '2026-12-20'], 'fiche de suivi');
+    assert.strictEqual(PR.lister(db2, { suivi: true }).rows.length, 1, 'suivis à faire');
+    html = await (await fetch(base + '/equipe/prospects?suivi=1', { headers: { cookie } })).text();
+    assert.ok(html.includes('Suivis à faire (1)') && html.includes('Envoyer le lien'), 'liste des suivis');
+    // « Prochaine étape » ne doit pas être prise pour l'étape du pipeline
+    const mp = PR.deviner(['Name', 'Prochaine étape', 'Pipeline Stage', 'Note setter', 'Note closer']);
+    assert.deepStrictEqual([mp.prochaine_etape, mp.etape, mp.setter, mp.closer], [1, 2, 3, 4], 'colonnes de suivi reconnues');
+    assert.strictEqual(PR.fiche(db2, fa.id).historique.length, 4, 'note ajoutée par l’équipe');
+    r = await fetch(base + '/equipe/prospects/importer', { headers: { cookie: ckMel } });
+    assert.strictEqual(r.status, 200, 'la page s’affiche');
+    r = await post('/equipe/prospects/importer', { nom: 'x.csv', donnees: '' }, { cookie: ckMel });
+    assert.strictEqual(r.status, 403, 'seul un administrateur importe');
+
+    // Annulé, Absent, Remettre
+    let dV = L.addDays(L.today(), 1);
+    while (!s.jours_ouverts.includes(L.weekday(dV))) dV = L.addDays(dV, 1);
+    dV = L.addDays(dV, 14);
+    while (!s.jours_ouverts.includes(L.weekday(dV))) dV = L.addDays(dV, 1);
+    const ra = L.reserver(db2, { date: dV, produit: 'ankhora-signature', nom: 'Va Annuler', source: 'equipe', horsCapacite: true });
+    const rb = L.reserver(db2, { date: dV, produit: 'ankhora-signature', nom: 'Ne Vient Pas', source: 'equipe', horsCapacite: true });
+    const avant = L.occupation(db2, dV);
+    html = await (await fetch(`${base}/equipe?date=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('>Annulé</button>') && html.includes('>Absent</button>'), 'deux boutons sur chaque réservation');
+    await post('/equipe/annuler', { id: String(ra.id), date: dV, motif: 'annulee' }, { cookie });
+    await post('/equipe/annuler', { id: String(rb.id), date: dV, motif: 'absent' }, { cookie });
+    assert.strictEqual(L.occupation(db2, dV), avant - 2, 'les places se libèrent');
+    html = await (await fetch(`${base}/equipe?date=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Annulées et absences') && html.includes('Ne Vient Pas'), 'visibles en bas de la journée');
+    const an = L.annulations(db2, dV, dV);
+    assert.deepStrictEqual([an.annulees, an.absents], [1, 1], 'statistiques');
+    html = await (await fetch(`${base}/equipe/annulations?du=${dV}&au=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Annulations et absences') && html.includes('Va Annuler'), 'onglet Annulations');
+    await post('/equipe/retablir', { id: String(ra.id), date: dV, passer: '1' }, { cookie });
+    assert.strictEqual(L.occupation(db2, dV), avant - 1, 'remise');
+
+    // 30 jours passés dans la bande des jours
+    html = await (await fetch(`${base}/equipe`, { headers: { cookie } })).text();
+    assert.ok(html.includes(`/equipe?date=${L.addDays(L.today(), -30)}"`), '30 jours passés visibles');
+    assert.ok(!html.includes(`/equipe?date=${L.addDays(L.today(), -31)}"`), 'pas plus de 30 jours');
+  }
+
   srv.close();
   console.log('Tous les tests passent.');
 })().catch((e) => { console.error(e); process.exit(1); });

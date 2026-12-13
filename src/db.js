@@ -81,7 +81,7 @@ function open(file) {
       source TEXT NOT NULL,            -- 'client' ou 'equipe'
       hors_capacite INTEGER NOT NULL DEFAULT 0,
       note TEXT,
-      statut TEXT NOT NULL DEFAULT 'confirmee', -- confirmee | annulee
+      statut TEXT NOT NULL DEFAULT 'confirmee', -- confirmee | annulee | absent
       cle_import TEXT UNIQUE,          -- évite les doublons lors d'un import
       cree_le TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE TABLE IF NOT EXISTS jours (
@@ -120,6 +120,9 @@ function open(file) {
   for (const p of DEFAULT_PRODUITS) ip2.run(p.handle, p.nom, p.compte_place, p.nuit);
   // Heure ou bloc choisi (Découverte, Exploration)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'plage'").get()) db.exec('ALTER TABLE reservations ADD COLUMN plage TEXT');
+  // V5 (Valérie, 13 déc. 2026) : on garde la trace des annulations et des absences pour les statistiques
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_le TEXT');
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_par'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_par TEXT');
   // Promo portes ouvertes des 3 et 4 janvier : elle comprend un soin nocturne (Valérie, 7 déc. 2026)
   db.exec("UPDATE produits SET nuit = 1 WHERE handle LIKE 'ancien-%' AND (handle LIKE '%po-3-4%' OR handle LIKE '%po-34%' OR lower(nom) LIKE 'po 3%4%') AND nuit = 0");
   // Anciens forfaits « 1 dodo » ou « + nuit » : ils comprennent un soin nocturne

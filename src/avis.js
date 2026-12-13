@@ -80,4 +80,13 @@ async function essaiModele(sujet, html) {
   await evenement('Ankhora · Confirmation de réservation', EQUIPE, { reservation_id: 0, sujet: '[Essai] ' + sujet, corps_html: html, prenom: 'Essai' });
 }
 
-module.exports = { confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };
+/** Ambassadeurs : avis à l'équipe et événement de bienvenue (pour un flow Klaviyo, si on en crée un) */
+async function nouvelAmbassadeur(a, lienPortail, lienAffiliation) {
+  if (!configure()) return;
+  const props = { reservation_id: 'amb' + a.id, prenom: a.prenom, nom: a.nom, nom_complet: `${a.prenom} ${a.nom}`, courriel: a.courriel,
+    telephone: a.telephone || '', code: a.code, lien_portail: lienPortail, lien_affiliation: lienAffiliation, lien: `${BASE}/equipe/ambassadeurs` };
+  try { await evenement('Ankhora · Nouvel ambassadeur', EQUIPE, props); } catch (e) { console.error('Avis Klaviyo :', e.message); }
+  try { await evenement('Ankhora · Bienvenue ambassadeur', a.courriel, props); } catch (e) { console.error('Avis Klaviyo :', e.message); }
+}
+
+module.exports = { nouvelAmbassadeur, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };

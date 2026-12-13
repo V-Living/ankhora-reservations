@@ -60,7 +60,9 @@ function lireXlsx(buf) {
 
 function lireCsv(s) {
   s = s.replace(/^﻿/, '');
-  const sep = (s.split('\n')[0].match(/;/g) || []).length > (s.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+  // Séparateur le plus fréquent de la première ligne : tabulation (exports Meta), point-virgule ou virgule
+  const l1 = s.split('\n')[0]; const nb = (c) => l1.split(c).length - 1;
+  const sep = nb('\t') > Math.max(nb(';'), nb(',')) ? '\t' : nb(';') > nb(',') ? ';' : ',';
   const rows = []; let row = [], cur = '', q = false;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
@@ -87,6 +89,9 @@ function dateIso(v) {
 function lire(buf, nom) {
   if (buf[0] === 0x50 && buf[1] === 0x4b) return lireXlsx(buf);
   if (/\.xlsx?$/i.test(nom || '') && buf[0] !== 0x50) throw new Error('Ce fichier Excel est dans un ancien format (.xls). Enregistrez-le en .xlsx ou en .csv.');
+  // Les exports de Meta sont en UTF-16 (marque FF FE au début)
+  if (buf[0] === 0xff && buf[1] === 0xfe) return lireCsv(buf.slice(2).toString('utf16le'));
+  if (buf[0] === 0xfe && buf[1] === 0xff) { const b = Buffer.from(buf.slice(2)); b.swap16(); return lireCsv(b.toString('utf16le')); }
   return lireCsv(buf.toString('utf8'));
 }
 

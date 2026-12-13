@@ -95,7 +95,7 @@ function lier(db) {
   const libres = db.prepare(`SELECT id, nom, commande, date FROM reservations WHERE statut = 'confirmee' AND ligne_id IS NULL`).all();
   if (!libres.length) return 0;
   const achats = db.prepare(`SELECT * FROM achats WHERE statut = 'actif' AND produit <> 'carte-cadeau' AND ligne_id IS NOT NULL ORDER BY id`).all();
-  const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut = 'confirmee'`);
+  const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`); // une absence compte comme une visite faite (V5)
   const maj = db.prepare('UPDATE reservations SET ligne_id = ? WHERE id = ? AND ligne_id IS NULL');
   const num = (x) => String(x || '').replace(/^#/, '').trim().toUpperCase();
   let n = 0;
@@ -111,7 +111,7 @@ function lier(db) {
 
 /** Lignes avec ce qui est réservé et ce qui reste */
 function avecReservations(db, rows) {
-  const q = db.prepare(`SELECT id, date, personnes FROM reservations WHERE ligne_id = ? AND statut = 'confirmee' ORDER BY date`);
+  const q = db.prepare(`SELECT id, date, personnes FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent') ORDER BY date`);
   const auj = L.today();
   return rows.map((r) => {
     const res = q.all(r.ligne_id);

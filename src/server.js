@@ -14,9 +14,11 @@ const AU = require('./acces');
 const V = require('./ventes');
 const C = require('./courriels');
 const INV = require('./inventaire');
+const AM = require('./ambassadeurs');
 const AC = require('./achats');
 const X = require('./xlsx');
 const ST = require('./stations');
+const PR = require('./prospects');
 const ADDONS = { soin: 'ankhora-soin', nuit: 'ankhora-nuit' };
 // Empreinte de la clé du rapport (la clé elle-même n'est que dans la formule IMPORTDATA du Google Sheet)
 const CLE_RAPPORT_SHA256 = process.env.CLE_RAPPORT_SHA256 || '13cbd8309a3369b821a03621f32a9a7e396879feb52b4295b902f77b7527756a';
@@ -38,6 +40,8 @@ function createApp(db) {
   C.init(db);
   INV.init(db);
   ST.init(db);
+  AM.init(db);
+  PR.init(db);
   // Commandes retrouvées, gardées 30 minutes le temps de réserver
   const sessions = new Map();
   const tries = new Map();
@@ -194,6 +198,84 @@ function createApp(db) {
       </form>`, { equipe: true });
   }
 
+
+  // ---------- Prospects (listes Meta et GoHighLevel) ----------
+  const importsP = new Map();
+  const pillP = (src) => `<span class="pill">${esc(PR.SOURCES[src] || src)}</span>`;
+  function pageProspects(q, etape, ok, suivi) {
+    const { rows, etapes, aSuivre, total } = PR.lister(db, { q, etape, suivi });
+    const lienE = (e) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(e ? { etape: e } : {}) })}`;
+    const auj = L.today();
+    return page('Prospects', `<p class="lbl">Ventes</p><h1>Prospects</h1>
+      ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <p class="muted">Les personnes inscrites par les pubs Meta et suivies par les setters et les closers. ${total} au total.</p>
+      <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q)}" placeholder="Nom, téléphone, courriel, campagne"></div>${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<button class="btn btn--line">Chercher</button> <a class="btn btn--line" href="/equipe/prospects/importer">Importer un fichier</a></form>
+      <p><a class="pill ${suivi ? 'pill--e' : ''}" href="/equipe/prospects?suivi=1"><b>Suivis à faire (${aSuivre})</b></a> <a class="pill ${etape || suivi ? '' : 'pill--e'}" href="${lienE('')}">Toutes (${total})</a> ${Object.entries(etapes).map(([e, n]) => `<a class="pill ${e === etape ? 'pill--e' : ''}" href="${lienE(e)}">${esc(e)} (${n})</a>`).join(' ')}</p>
+      ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Personne</th><th>Étape</th><th>Prochaine étape</th><th>Source</th><th>Entrée</th><th>Dernière note</th></tr></thead><tbody>
+        ${rows.map((r) => `<tr><td><a href="/equipe/prospects/fiche?id=${r.id}"><b>${esc([r.prenom, r.nom].filter(Boolean).join(' ') || '—')}</b></a><br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
+          <td>${esc(r.etape || '—')}${r.assigne ? `<br><span class="muted">${esc(r.assigne)}</span>` : ''}</td>
+          <td>${esc(r.prochaine_etape || '—')}${r.suivi ? `<br><span class="pill ${r.suivi_date && r.suivi_date <= auj ? 'pill--e' : ''}">Suivi ${r.suivi_date ? esc(r.suivi_date) : 'à faire'}</span>` : ''}${r.achat ? `<br><span class="muted">Achat : ${esc(r.achat)}</span>` : ''}</td>
+          <td>${pillP(r.source)}${r.campagne ? `<br><span class="muted">${esc(r.campagne)}</span>` : ''}</td>
+          <td>${esc(r.date_source || r.cree_le.slice(0, 10))}</td>
+          <td>${r.derniere_note ? esc(r.derniere_note.slice(0, 120)) + (r.derniere_note.length > 120 ? '…' : '') : '<span class="muted">—</span>'}${r.n_notes > 1 ? `<br><span class="muted">${r.n_notes} notes</span>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucun prospect pour l’instant. Importez la liste de GoHighLevel ou d’une pub Meta.</p>'}`, { equipe: true });
+  }
+  function pageFicheProspect(id, ok) {
+    const p = PR.fiche(db, id);
+    if (!p) return page('Prospect', '<h1>Prospect introuvable</h1><p><a href="/equipe/prospects">← Prospects</a></p>', { equipe: true });
+    const champ = (l, v) => (v ? `<div><dt>${l}</dt><dd>${esc(v)}</dd></div>` : '');
+    return page('Prospect', `<p><a href="/equipe/prospects">← Prospects</a></p><p class="lbl">Prospect · ${esc(PR.SOURCES[p.source] || p.source)}</p><h1>${esc([p.prenom, p.nom].filter(Boolean).join(' ') || 'Sans nom')}</h1>
+      ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <div class="card"><dl class="dl">${champ('Téléphone', p.telephone)}${champ('Courriel', p.courriel)}${champ('Étape', p.etape)}${champ('Statut', p.statut)}${champ('Assigné à', p.assigne)}${champ('Entrée le', p.date_source)}${champ('Dernière activité', p.derniere_activite)}${champ('Campagne', p.campagne)}${champ('Publicité', p.publicite)}${champ('Formulaire', p.formulaire)}${champ('Plateforme', p.plateforme)}${champ('Étiquettes', p.tags)}</dl></div>
+      <h2>Suivi</h2>
+      <form method="post" action="/equipe/prospects/suivi" class="card"><input type="hidden" name="id" value="${p.id}">
+        <div class="row2"><div><label>Étape</label><input name="etape" value="${esc(p.etape || '')}" placeholder="Ex. : En contact"></div><div><label>Assigné à</label><input name="assigne" value="${esc(p.assigne || '')}"></div></div>
+        <label>Note du setter</label><textarea name="note_setter" rows="3">${esc(p.note_setter || '')}</textarea>
+        <label>Note du closer</label><textarea name="note_closer" rows="3">${esc(p.note_closer || '')}</textarea>
+        <label>Ce qu’elle a acheté</label><input name="achat" value="${esc(p.achat || '')}" placeholder="Ex. : Signature, Quatre saisons, rien encore">
+        <label>Prochaine étape</label><input name="prochaine_etape" value="${esc(p.prochaine_etape || '')}" placeholder="Ex. : la rappeler après les fêtes">
+        <div class="row2"><div><label><input type="checkbox" name="suivi" value="1" ${p.suivi ? 'checked' : ''}>Suivi à faire</label></div><div><label>Date du suivi</label><input type="date" name="suivi_date" value="${esc(p.suivi_date || '')}"></div></div>
+        <button class="btn">Enregistrer le suivi</button></form>
+      ${Object.keys(p.reponses).length ? `<h2>Réponses au formulaire</h2><div class="card"><dl class="dl">${Object.entries(p.reponses).map(([k, v]) => champ(k, v)).join('')}</dl></div>` : ''}
+      <h2>Historique</h2>
+      ${p.historique.length ? `<ul class="card">${p.historique.map((h) => `<li><b>${esc(PR.TYPES[h.type] || h.type)}</b> <span class="muted">${esc(h.date || h.cree_le.slice(0, 10))}${h.auteur ? ' · ' + esc(h.auteur) : ''}</span><br>${esc(h.texte).replace(/\n/g, '<br>')}</li>`).join('')}</ul>` : '<p class="muted">Aucune note pour l’instant.</p>'}
+      <form method="post" action="/equipe/prospects/note" class="card"><input type="hidden" name="id" value="${p.id}">
+        <label>Ajouter</label><select name="type">${Object.entries(PR.TYPES).filter(([k]) => k !== 'formulaire').map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+        <textarea name="texte" rows="3" required placeholder="Ce que la personne a répondu, la suite prévue…"></textarea><button class="btn">Ajouter à l’historique</button></form>
+`, { equipe: true });
+  }
+  function pageImportProspects(tok, err) {
+    const im = tok && importsP.get(tok);
+    if (!im) {
+      return page('Importer des prospects', `<p class="lbl">Prospects</p><h1>Importer une liste</h1>
+        ${err ? `<p class="err">${esc(err)}</p>` : ''}
+        <form method="post" action="/equipe/prospects/importer" class="card" id="fimp">
+          <p>Un export de GoHighLevel (contacts ou opportunités) ou d’une pub Meta (.csv ou .xlsx). La première ligne doit contenir les titres des colonnes. Rien n’est enregistré avant votre confirmation, et un import ne crée jamais de doublon.</p>
+          <label>D’où vient la liste</label><select name="source"><option value="ghl">GoHighLevel</option><option value="meta">Pub Meta</option></select>
+          <input type="file" id="fichier" accept=".xlsx,.csv" required><input type="hidden" name="nom"><input type="hidden" name="donnees">
+          <button class="btn">Voir l’aperçu</button></form>
+        <script>document.getElementById('fimp').addEventListener('submit',function(e){e.preventDefault();var f=document.getElementById('fichier').files[0];if(!f)return;var r=new FileReader();r.onload=function(){var b=new Uint8Array(r.result),s='';for(var i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));var fm=e.target;fm.nom.value=f.name;fm.donnees.value=btoa(s);fm.submit();};r.readAsArrayBuffer(f);});</script>`, { equipe: true });
+    }
+    const { prospects, erreurs } = PR.preparer(im.rows, im.entetes, im.map, { source: im.source });
+    const ap = PR.apercu(db, prospects);
+    const opts = (k) => `<option value="">— aucune —</option>` + im.entetes.map((h, i) => `<option value="${i}"${String(im.map[k]) === String(i) ? ' selected' : ''}>${esc(h || 'Colonne ' + (i + 1))}</option>`).join('');
+    const libres = im.entetes.filter((h, i) => !Object.values(im.map).map(Number).includes(i) && !/^(ad|adset|campaign|form)_id$|^adset_name$|^is_organic$|^lead_status$/.test(h));
+    return page('Importer des prospects', `<p class="lbl">Prospects · ${esc(im.nom)}</p><h1>Aperçu de l’import</h1>
+      ${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <form method="post" action="/equipe/prospects/importer/confirmer" class="card"><input type="hidden" name="t" value="${tok}">
+        <p class="lbl">Quelle colonne correspond à quoi</p>
+        <div class="map">${PR.CHAMPS.map(([k, label]) => `<label>${label}<select name="m_${k}">${opts(k)}</select></label>`).join('')}</div>
+        <p><button class="btn btn--line" formaction="/equipe/prospects/importer/apercu">Mettre à jour l’aperçu</button></p>
+        <p><b>${prospects.length}</b> personnes : <b>${ap.nouveaux}</b> nouvelles fiches, <b>${ap.maj}</b> fiches déjà là, complétées${ap.doublons ? `, ${ap.doublons} en double dans le fichier` : ''}${erreurs.length ? `, <b>${erreurs.length}</b> lignes ignorées` : ''}. ${ap.notes} notes ajoutées à l’historique.</p>
+        ${libres.length ? `<p class="muted">Gardées comme réponses au formulaire : ${libres.map(esc).join(' · ')}</p>` : ''}
+        ${erreurs.length ? `<details><summary>Lignes ignorées</summary><ul class="muted">${erreurs.slice(0, 50).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+        <div class="tscroll"><table><thead><tr><th>Personne</th><th>Étape</th><th>Campagne</th><th>Entrée</th><th>Notes</th></tr></thead><tbody>
+        ${prospects.slice(0, 25).map((x) => `<tr><td>${esc([x.prenom, x.nom].filter(Boolean).join(' '))}<br><span class="muted">${esc(x.telephone)} ${esc(x.courriel)}</span></td><td>${esc(x.etape || '—')}</td><td>${esc(x.campagne || '')}</td><td>${esc(x.date_source || '')}</td><td>${x.histo.length}</td></tr>`).join('')}
+        </tbody></table></div>${prospects.length > 25 ? `<p class="muted">… et ${prospects.length - 25} autres.</p>` : ''}
+        <p><button class="btn">Importer ${prospects.length} prospects</button> <a class="btn btn--line" href="/equipe/prospects/importer">Choisir un autre fichier</a></p>
+      </form>`, { equipe: true });
+  }
+
   // ---------- Pages client ----------
 
   function formCommande(err, v = {}) {
@@ -223,7 +305,7 @@ function createApp(db) {
     const lignes = parcours.length ? parcours
       : cmd.lignes.map((l, i) => ({ l, i, p: l.handle === ADDONS.soin ? L.produit(db, ADDONS.soin) : null })).filter((x) => x.p);
     return lignes.map(({ l, i, p }, n) => {
-      const resv = db.prepare(`SELECT date, personnes FROM reservations WHERE ligne_id = ? AND statut = 'confirmee' ORDER BY date`).all(l.id);
+      const resv = db.prepare(`SELECT date, personnes FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent') ORDER BY date`).all(l.id);
       const faites = resv.map((r) => r.date);
       const places = resv.reduce((t, r) => t + Math.max(1, Number(r.personnes) || 1), 0);
       const faitesTxt = resv.map((r) => (r.personnes > 1 ? `${L.longDate(r.date)} · ${r.personnes} personnes` : L.longDate(r.date)));
@@ -443,7 +525,7 @@ function createApp(db) {
   // Menu selon le rôle, et formulaires cachés pour le soutien
   function habiller(html, moi) {
     const admin = moi.role === 'admin';
-    const liens = `<a href="/equipe/indicateurs">Indicateurs</a><a href="/equipe/calendrier">Calendrier</a><a href="/equipe/inventaire">Inventaire</a><a href="/equipe/parcours">Parcours</a><a href="/equipe/nocturnes">Soins nocturnes</a>` +
+    const liens = `<a href="/equipe/indicateurs">Indicateurs</a><a href="/equipe/calendrier">Calendrier</a><a href="/equipe/inventaire">Inventaire</a><a href="/equipe/parcours">Parcours</a><a href="/equipe/nocturnes">Soins nocturnes</a><a href="/equipe/ambassadeurs">Ambassadeurs</a><a href="/equipe/prospects">Prospects</a><a href="/equipe/annulations">Annulations</a>` +
       (admin ? '' : '') ;
     html = html.replace('<nav><a href="/equipe">Journée</a>', `<nav>${liens}<a href="/equipe">Journée</a>`);
     if (!admin) html = html.replace('<a href="/equipe/reglages">Réglages</a>', '');
@@ -1137,17 +1219,39 @@ function createApp(db) {
     return { type: 'Ancien forfait', titre: r.produit_nom, stations: st, surPlace: !!(a && a.surPlace) };
   }
 
+  // V5 : onglet des annulations et des absences, pour des statistiques justes
+  function pageAnnulations(du, au) {
+    const ISO = /^\d{4}-\d{2}-\d{2}$/;
+    au = ISO.test(au || '') ? au : L.today();
+    du = ISO.test(du || '') ? du : L.addDays(au, -30);
+    const a = L.annulations(db, du, au);
+    const taux = (n) => (a.prevues ? `${Math.round((n / a.prevues) * 1000) / 10} %` : '—');
+    return page('Annulations', `<p class="lbl">Statistiques</p><h1>Annulations et absences</h1>
+      <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div><label>Du</label><input type="date" name="du" value="${du}"></div><div><label>Au</label><input type="date" name="au" value="${au}"></div><button class="btn btn--line">Voir</button></form>
+      <div class="kpis"><div class="kpi"><span class="lbl">Personnes prévues</span><b>${a.prevues}</b></div>
+        <div class="kpi"><span class="lbl">Annulées</span><b>${a.annulees}</b><span class="kpi-e">${taux(a.annulees)} des prévues</span></div>
+        <div class="kpi"><span class="lbl">Absentes</span><b>${a.absents}</b><span class="kpi-e">${taux(a.absents)} des prévues</span></div>
+        <div class="kpi"><span class="lbl">Venues</span><b>${a.prevues - a.annulees - a.absents}</b></div></div>
+      ${a.rows.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Nom</th><th>Parcours</th><th>Statut</th><th>Noté par</th></tr></thead><tbody>
+        ${a.rows.map((r) => `<tr><td><a href="/equipe?date=${r.date}">${esc(L.longDate(r.date))}</a></td><td>${esc(r.nom)}${r.personnes > 1 ? ` (${r.personnes})` : ''}</td><td>${esc(r.produit_nom)}</td><td>${r.statut === 'absent' ? 'Absent' : 'Annulé'}</td><td>${esc(r.annule_par || '—')}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucune annulation ni absence sur cette période.</p>'}
+      <p class="muted">Les annulations faites avant la version 5 n’ont ni date ni auteur.</p>`, { equipe: true });
+  }
+
   function pageJournee(date, msg, err) {
     const j = L.journee(db, date);
     const s = settings(db);
     // 6 mois de journées à faire défiler sur le côté (au moins jusqu'à la date choisie)
-    const nbJ = Math.max(184, s.horizon_jours + 1, Math.round((Date.parse(date) - Date.parse(L.today())) / 864e5) + 8);
-    const strip = Array.from({ length: nbJ }, (_, i) => L.addDays(L.today(), i)).map((d) => {
+    // V5 (Valérie, 13 déc. 2026) : on garde aussi les 30 derniers jours, pour revoir qui est venu et ce qui a été pris
+    const PASSE = 30;
+    const debut = date < L.addDays(L.today(), -PASSE) ? date : L.addDays(L.today(), -PASSE);
+    const nbJ = Math.max(184 + PASSE, s.horizon_jours + 1 + PASSE, Math.round((Date.parse(date) - Date.parse(debut)) / 864e5) + 8);
+    const strip = Array.from({ length: nbJ }, (_, i) => L.addDays(debut, i)).map((d) => {
       const n = L.occupation(db, d);
       const bloque = L.jour(db, d).bloque;
       const ouvert = s.jours_ouverts.includes(L.weekday(d)) && !bloque;
       const mois = d.endsWith('-01') || d === L.today() ? `<span class="mois">${esc(L.longDate(d).split(' ').slice(2, 3).join(''))}</span>` : '';
-      return `<a href="/equipe?date=${d}" class="${d === date ? 'cur' : ''} ${n > s.places_par_jour ? 'warn' : ''} ${d.endsWith('-01') ? 'debut' : ''}">${mois}${L.JOURS[L.weekday(d)].slice(0, 3)} ${Number(d.slice(8))}<br>${ouvert ? `${n}/${s.places_par_jour}` : bloque ? 'bloqué' : 'fermé'}${n && !ouvert ? ` · ${n}` : ''}</a>`;
+      return `<a href="/equipe?date=${d}" class="${d === date ? 'cur' : ''} ${d < L.today() ? 'passe' : ''} ${n > s.places_par_jour ? 'warn' : ''} ${d.endsWith('-01') ? 'debut' : ''}">${mois}${L.JOURS[L.weekday(d)].slice(0, 3)} ${Number(d.slice(8))}<br>${ouvert ? `${n}/${s.places_par_jour}` : bloque ? 'bloqué' : 'fermé'}${n && !ouvert ? ` · ${n}` : ''}</a>`;
     }).join('');
     const enc = j.encadrement;
     const soins = S.duJour(db, date);
@@ -1201,7 +1305,8 @@ function createApp(db) {
           <div class="jact">
             <a class="jb" href="/equipe/modifier?id=${r.id}">Modifier</a>
             ${btnConf(r)}
-            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Annuler cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb">Annuler</button></form>
+            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Marquer cette réservation comme annulée ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="annulee"><button class="jb">Annulé</button></form>
+            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Marquer cette personne comme absente (ne s’est pas présentée) ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="absent"><button class="jb">Absent</button></form>
           </div>
         </div>
       </article>`;
@@ -1247,6 +1352,9 @@ function createApp(db) {
       .jr .strip a.cur{background:var(--ember);color:var(--carbon);border-color:var(--ember)}
       .jr .strip a.warn{border-color:var(--ember)}
       .jr .strip a.debut{border-left:3px solid var(--copper)}
+      .jr .strip a.passe:not(.cur){opacity:.55}
+      .jann{margin-top:10px}.jann li{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--ligne)}
+      .jann .pill{background:#3A332E;color:var(--sand)}
       .jr .stats{gap:14px}
       .jr .stat{background:var(--basalt);border:1px solid var(--ligne);border-radius:14px;padding:18px 20px}
       .jr .stat .lbl{font-size:11px}
@@ -1278,7 +1386,7 @@ function createApp(db) {
       .jc-res dl div{display:grid;grid-template-columns:104px 1fr;gap:12px;font-size:15px;line-height:1.45}
       .jc-res dt{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--stone);padding-top:3px}
       .jc-res dd{margin:0;color:var(--linen);word-break:break-word}
-      .jact{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+      .jact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
       .jact--1{grid-template-columns:1fr}
       .jact form{margin:0;display:flex}
       .jb{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:48px;padding:6px 10px;margin:0;border:1px solid var(--copper);border-radius:999px;background:transparent;color:var(--linen);font:600 11px/1.25 'Source Sans 3',Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
@@ -1307,6 +1415,9 @@ function createApp(db) {
       <h2>Qui vient aujourd’hui</h2>
       <p class="muted">${j.rows.length ? `${j.rows.length} réservation${j.rows.length > 1 ? 's' : ''}${sansResa.length ? ` et ${sansResa.length} personne${sansResa.length > 1 ? 's' : ''} pour un soin seulement` : ''}, dans l’ordre où elles ont été prises.` : sansResa.length ? 'Aucune réservation de parcours, seulement des soins.' : ''}</p>
       ${j.rows.length || sansResa.length ? `<div class="jl">${fiches}${fichesSoins}</div>` : '<p class="jvide">Aucune réservation ce jour-là.</p>'}
+      ${j.annulees.length ? `<h2>Annulées et absences</h2><p class="muted">Elles ne prennent plus de place et ne comptent pas comme venues. Une absence compte comme une visite utilisée sur l’achat.</p>
+        <ul class="jann">${j.annulees.map((r) => `<li><b>${esc(r.nom)}</b><span class="pill">${r.statut === 'absent' ? 'Absent' : 'Annulé'}</span><span class="muted">${esc(r.produit_nom)}${r.personnes > 1 ? ` · ${r.personnes} personnes` : ''}${r.annule_par ? ` · par ${esc(r.annule_par)}` : ''}${r.annule_le ? ` · ${esc(heureLocale(r.annule_le))}` : ''}</span>
+          <form method="post" action="/equipe/retablir" onsubmit="return confirm('Remettre cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb">Remettre</button></form></li>`).join('')}</ul>` : ''}
 
       <hr class="rule">
       ${blocSoins(date)}
@@ -1634,6 +1745,164 @@ ${selPlage(r.plage)}
     }
   }
 
+  // ---------- Ambassadeurs ----------
+  const SITE = () => (settings(db).amb_site || 'https://ankhora.care').replace(/\/+$/, '');
+  const BASE_URL = () => process.env.BASE_URL || 'https://reservations.ankhora.care';
+  // Collection Shopify « Échange de points · Ambassadeurs » : parcours, soins nocturnes et Momentum
+  const COLL_AMB = 'gid://shopify/Collection/517859311786';
+  const collAmb = () => { const c = settings(db).amb_collection; return c === undefined ? COLL_AMB : c; };
+  const tauxAmb = () => { const t = Number(settings(db).amb_taux); return t > 0 && t < 1 ? t : AM.TAUX_DEFAUT; };
+  const pts = (x) => (Math.round(x * 100) / 100).toLocaleString('fr-CA', { maximumFractionDigits: 2 });
+  const dollars = (x) => Number(x || 0).toLocaleString('fr-CA', { style: 'currency', currency: 'CAD' });
+  const lienAffil = (a) => `${BASE_URL()}/a/${a.code}`;
+  const qr = (txt, taille = 360) => `https://api.qrserver.com/v1/create-qr-code/?size=${taille}x${taille}&margin=12&data=${encodeURIComponent(txt)}`;
+  const prenomInitiale = (nom) => { const m = String(nom || '').trim().split(/\s+/); return m[0] ? m[0] + (m[1] ? ' ' + m[1][0] + '.' : '') : 'Un client'; };
+  const CSS_AMB = `<style>
+    .amb-kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:0 0 18px}
+    .amb-kpi div{background:#1A1714;color:#D9CDBB;border-radius:16px;padding:18px 20px}
+    .amb-kpi b{display:block;font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:34px;color:#fff;line-height:1.1}
+    .amb-kpi span{font-size:12px;letter-spacing:.14em;text-transform:uppercase}
+    .amb-lien{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.amb-lien input{flex:1;min-width:220px}
+    .amb-lien .btn{margin:0}
+    .amb-partage{display:grid;grid-template-columns:1fr 180px;gap:22px;align-items:center}
+    .amb-partage img{width:180px;height:180px;border-radius:12px;background:#fff;border:1px solid #E6DCCD}
+    .amb-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:6px 0 0}
+    .amb-steps div{border-top:1px solid #C57B4E;padding-top:12px}.amb-steps b{display:block;font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:21px;color:#1A1714;margin-bottom:4px}
+    @media (max-width:640px){.amb-partage{grid-template-columns:1fr}.amb-partage img{margin:0 auto}.amb-steps{grid-template-columns:1fr}}
+  </style>`;
+  const COPIER = `<script>document.querySelectorAll('[data-copier]').forEach(function(b){b.addEventListener('click',function(){var i=document.getElementById(b.getAttribute('data-copier'));i.select();try{navigator.clipboard.writeText(i.value)}catch(e){document.execCommand('copy')}var t=b.textContent;b.textContent='Copié ✓';setTimeout(function(){b.textContent=t},1800)})});
+document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.share){b.style.display='none';return}b.addEventListener('click',function(){navigator.share({title:'Ankhora',text:b.getAttribute('data-texte')||'',url:b.getAttribute('data-partager')}).catch(function(){})})});</script>`;
+
+  function ambQui(req) {
+    const v = unsign(cookies(req).ak_amb);
+    if (!v) return null;
+    const [id, exp] = v.split('|');
+    if (!(Number(exp) > Date.now())) return null;
+    const a = AM.parId(db, Number(id));
+    return a && a.actif ? a : null;
+  }
+  function cookieAmb(id) {
+    const v = sign(`${id}|${Date.now() + 30 * 24 * 3600e3}`);
+    return { 'Set-Cookie': `ak_amb=${encodeURIComponent(v)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` };
+  }
+  const heroAmb = { eyebrow: 'Programme ambassadeurs', title: 'Deviens ambassadeur Ankhora', sub: 'Tu vibres à cette fréquence ? Fais connaître Ankhora, et reçois des soins en retour.', img: photo('pyramide') };
+
+  function pageInscriptionAmb(err, v = {}) {
+    const t = Math.round(tauxAmb() * 100);
+    return page('Deviens ambassadeur', `${CSS_AMB}
+      <div class="card"><p class="lbl">Comment ça marche</p><h2>Simple, sans équipe ni niveaux.</h2>
+        <p>Tu aimes Ankhora et tu as envie que les gens autour de toi le vivent aussi ? On te donne un lien à toi. Quand quelqu’un achète sur ankhora.care grâce à ce lien, tu reçois <b>${t} % de son achat en points</b>. Chaque point vaut 1 $ de services Ankhora.</p>
+        <div class="amb-steps"><div><b>1. Inscris-toi</b>Tu reçois ton lien unique et ton code QR, tout de suite.</div><div><b>2. Partage-le</b>Par texto, Messenger, courriel ou sur tes réseaux.</div><div><b>3. Reçois tes points</b>${t} % de chaque achat fait avec ton lien. Échange-les contre ton prochain parcours.</div></div>
+        <p class="muted" style="margin-top:16px">Exemple : une amie achète un parcours Signature de 499 $ avec ton lien : tu reçois ${pts(499 * tauxAmb())} points, soit ${dollars(499 * tauxAmb())} de services. Les points ne sont pas remboursables en argent.</p></div>
+      ${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <form method="post" action="/ambassadeur" class="card"><p class="lbl">Inscription</p><h2>Ton portail d’ambassadeur</h2>
+        <div class="row2"><div><label for="prenom">Prénom</label><input id="prenom" name="prenom" required autocomplete="given-name" value="${esc(v.prenom || '')}"></div>
+        <div><label for="nom">Nom</label><input id="nom" name="nom" required autocomplete="family-name" value="${esc(v.nom || '')}"></div></div>
+        <div class="row2"><div><label for="courriel">Courriel</label><input id="courriel" name="courriel" type="email" required autocomplete="email" value="${esc(v.courriel || '')}"></div>
+        <div><label for="telephone">Téléphone</label><input id="telephone" name="telephone" type="tel" required autocomplete="tel" value="${esc(v.telephone || '')}"></div></div>
+        <label for="adresse">Adresse postale <span class="muted">(facultatif)</span></label><input id="adresse" name="adresse" autocomplete="street-address" value="${esc(v.adresse || '')}">
+        <label for="mdp">Choisis un mot de passe <span class="muted">(8 caractères ou plus, pour revenir à ton portail)</span></label><input id="mdp" name="mdp" type="password" required minlength="8" autocomplete="new-password">
+        <label style="font-weight:400;margin-top:16px"><input type="checkbox" name="accord" value="1" required> J’ai compris : je reçois ${t} % des achats faits avec mon lien, en points échangeables contre des services Ankhora, jamais en argent. Mes propres achats ne donnent pas de points.</label>
+        <button class="btn">Devenir ambassadeur</button>
+        <p class="muted" style="margin-top:14px">Déjà inscrit ? <a href="/ambassadeur/connexion">Accéder à mon portail</a></p></form>`, { hero: heroAmb });
+  }
+  function pageConnexionAmb(err, ok) {
+    return page('Portail ambassadeur', `${err ? `<p class="err">${esc(err)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <form method="post" action="/ambassadeur/connexion" class="card"><p class="lbl">Portail ambassadeur</p><h2>Connexion</h2>
+        <label for="courriel">Courriel</label><input id="courriel" name="courriel" type="email" required autocomplete="email">
+        <label for="mdp">Mot de passe</label><input id="mdp" name="mdp" type="password" required autocomplete="current-password">
+        <button class="btn">Ouvrir mon portail</button>
+        <p class="muted" style="margin-top:14px">Mot de passe oublié ? Écris à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelle au ${PHONE} : on t’envoie un lien pour en choisir un nouveau.</p>
+        <p class="muted">Pas encore ambassadeur ? <a href="/ambassadeur">Inscris-toi ici</a>.</p></form>`, { hero: { ...heroAmb, title: 'Ton portail', sub: 'Ton lien, tes ventes, tes points.' } });
+  }
+  function pagePortailAmb(a, msg, err) {
+    const b = AM.bilan(db, a, tauxAmb());
+    const lien = lienAffil(a);
+    const mes = AM.mesCommandes(db, a);
+    const ech = b.echanges.filter((e) => e.type === 'echange');
+    const texte = `Je te partage Ankhora, un sanctuaire de biohacking à Lac-Brome. Voici mon lien :`;
+    return page('Mon portail', `${CSS_AMB}${msg ? `<p class="ok">${msg}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <div class="amb-kpi"><div><span>Mes points</span><b>${pts(b.solde)}</b><span>= ${dollars(Math.floor(b.solde))} de services</span></div>
+        <div><span>Achats grâce à mon lien</span><b>${b.n}</b><span>${dollars(b.ventesTotal)}</span></div>
+        <div><span>Points gagnés</span><b>${pts(b.gagnes + b.ajustes)}</b><span>depuis le début</span></div>
+        <div><span>Clics sur mon lien</span><b>${a.clics}</b><span>visites</span></div></div>
+      <div class="card"><p class="lbl">Mon lien à partager</p><div class="amb-partage"><div>
+        <div class="amb-lien"><input id="lien" readonly value="${esc(lien)}" onclick="this.select()"><button type="button" class="btn" data-copier="lien">Copier</button><button type="button" class="btn btn--line" data-partager="${esc(lien)}" data-texte="${esc(texte)}">Partager</button></div>
+        <p class="muted" style="margin-top:12px">Envoie-le par texto, Messenger ou courriel. Quand quelqu’un achète sur ankhora.care dans les 30 jours qui suivent son clic, tu reçois ${Math.round(tauxAmb() * 100)} % de son achat (avant taxes) en points.</p>
+        <p class="muted">Ton code : <b>${esc(a.code)}</b> · <a href="${qr(lien, 900)}" target="_blank" rel="noopener">Télécharger mon code QR</a></p></div>
+        <img src="${qr(lien)}" alt="Code QR de ton lien Ankhora" width="180" height="180"></div></div>
+      <form method="post" action="/ambassadeur/echanger" class="card"><p class="lbl">J’échange mes points</p><h2>Réserver mon parcours avec mes points</h2>
+        ${Math.floor(b.solde) >= AM.MIN_ECHANGE ? `<p>Tu as <b>${Math.floor(b.solde)} points</b>. Choisis combien tu en utilises : on crée ton code et on t’amène sur ankhora.care, où il s’applique tout seul au paiement.</p>
+        <div class="amb-lien"><input name="points" type="number" min="${AM.MIN_ECHANGE}" max="${Math.floor(b.solde)}" value="${Math.floor(b.solde)}" inputmode="numeric" style="max-width:160px"><button class="btn">Échanger et aller sur ankhora.care</button></div>
+        <p class="muted" style="margin-top:12px">Le code sert une seule fois, pour un achat d’au moins sa valeur : un montant non utilisé est perdu. Il est valable 12 mois.</p>`
+        : `<p>L’échange se fait à partir de ${AM.MIN_ECHANGE} points. Il te manque ${pts(AM.MIN_ECHANGE - b.solde)} points : partage ton lien !</p>`}</form>
+      ${ech.length ? `<div class="card"><p class="lbl">Mes codes</p><table><thead><tr><th>Date</th><th>Code</th><th>Points</th><th></th></tr></thead><tbody>${ech.map((e) => `<tr><td>${esc(e.cree_le.slice(0, 10))}</td><td><b>${esc(e.code || '')}</b><br><span class="muted">${esc(e.note || '')}</span></td><td>${pts(e.points)}</td><td>${e.code ? `<a href="${SITE()}/discount/${encodeURIComponent(e.code)}?redirect=${encodeURIComponent(settings(db).amb_redirect || '/')}">Utiliser</a>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="card"><p class="lbl">Les gens qui ont commandé grâce à mon lien</p>
+        ${b.ventes.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Client</th><th>Achat</th><th>Points</th></tr></thead><tbody>${b.ventes.map((v) => `<tr><td>${esc(v.date)}</td><td>${esc(prenomInitiale(v.client))}</td><td>${dollars(v.montant)}</td><td>${v.points ? '+ ' + pts(v.points) : `<span class="muted">${esc(v.raison)}</span>`}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Personne encore. Ton premier partage, c’est maintenant.</p>'}
+        ${b.echanges.filter((e) => e.type === 'ajustement').map((e) => `<p class="muted">${esc(e.cree_le.slice(0, 10))} · ${e.points > 0 ? '+ ' : ''}${pts(e.points)} points ajoutés par l’équipe${e.note ? ' : ' + esc(e.note) : ''}</p>`).join('')}</div>
+      <div class="card"><p class="lbl">Mes commandes</p>
+        ${mes.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Commande</th><th>Achat</th><th>Montant</th></tr></thead><tbody>${mes.map((v) => `<tr><td>${esc(v.date)}</td><td>${esc(v.numero)}</td><td>${v.lignes.map((l) => esc(l.titre)).join('<br>')}</td><td>${dollars(v.sous_total)}${v.annule ? ' <span class="muted">(annulée)</span>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Aucune commande à ton courriel sur ankhora.care pour l’instant.</p>'}</div>
+      <form method="post" action="/ambassadeur/profil" class="card"><p class="lbl">Mon profil</p><h2>${esc(a.prenom)} ${esc(a.nom)}</h2>
+        <p class="muted">${esc(a.courriel)} · ambassadeur depuis le ${esc(a.cree_le.slice(0, 10))}</p>
+        <div class="row2"><div><label for="telephone">Téléphone</label><input id="telephone" name="telephone" type="tel" value="${esc(a.telephone || '')}"></div>
+        <div><label for="adresse">Adresse postale</label><input id="adresse" name="adresse" value="${esc(a.adresse || '')}"></div></div>
+        <button class="btn btn--line">Enregistrer</button>
+        <p class="muted" style="margin-top:14px"><a href="/ambassadeur/deconnexion">Me déconnecter</a></p></form>${COPIER}`,
+    { hero: { eyebrow: 'Ambassadeur Ankhora', title: `Bonjour ${esc(a.prenom)}`, sub: 'Merci de faire rayonner Ankhora.', img: photo('terrasse') } });
+  }
+  function pageReinitAmb(a, t, err) {
+    return page('Nouveau mot de passe', `${err ? `<p class="err">${esc(err)}</p>` : ''}<form method="post" class="card"><p class="lbl">Portail ambassadeur</p><h2>Bonjour ${esc(a.prenom)}, choisis ton mot de passe</h2>
+      <input type="hidden" name="t" value="${esc(t)}"><label for="mdp">Nouveau mot de passe (8 caractères ou plus)</label><input id="mdp" name="mdp" type="password" required minlength="8" autocomplete="new-password">
+      <button class="btn">Enregistrer et ouvrir mon portail</button></form>`, { hero: { ...heroAmb, title: 'Ton portail', sub: '' } });
+  }
+
+  function pageAmbassadeurs(ok, err, lienMdp) {
+    const as = AM.liste(db, tauxAmb());
+    const inscr = `${BASE_URL()}/ambassadeur`;
+    const tot = as.reduce((s, a) => ({ v: s.v + a.b.ventesTotal, n: s.n + a.b.n, solde: s.solde + Math.max(0, a.b.solde), ut: s.ut + a.b.utilises }), { v: 0, n: 0, solde: 0, ut: 0 });
+    const bouton = (a, faire, txt) => `<form method="post" action="/equipe/ambassadeurs/modifier" style="display:inline"><input type="hidden" name="id" value="${a.id}"><input type="hidden" name="faire" value="${faire}"><button class="btn btn--line btn--sm">${txt}</button></form>`;
+    const opts = as.filter((a) => a.actif).map((a) => `<option value="${esc(a.code)}">${esc(a.prenom)} ${esc(a.nom)} (${esc(a.code)})</option>`).join('');
+    const sansAttr = db.prepare("SELECT numero, date, client, sous_total FROM ventes WHERE annule = 0 AND COALESCE(NULLIF(ambassadeur_manuel,''), ambassadeur) IS NULL ORDER BY cree_le DESC LIMIT 40").all();
+    return page('Ambassadeurs', `${CSS_AMB}<p class="lbl">Programme</p><h1>Ambassadeurs Ankhora</h1>
+      ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
+      ${lienMdp ? `<div class="card"><p><b>Lien pour choisir un nouveau mot de passe</b> (valable 7 jours) :</p><div class="amb-lien"><input id="lmdp" readonly value="${esc(lienMdp)}"><button type="button" class="btn" data-copier="lmdp">Copier</button></div></div>` : ''}
+      <div class="card"><p class="lbl">Deviens ambassadeur Ankhora</p><h2>Le lien d’inscription à envoyer</h2>
+        <div class="amb-partage"><div><div class="amb-lien"><input id="inscr" readonly value="${esc(inscr)}" onclick="this.select()"><button type="button" class="btn" data-copier="inscr">Copier</button><button type="button" class="btn btn--line" data-partager="${esc(inscr)}" data-texte="Deviens ambassadeur Ankhora :">Partager</button></div>
+        <p class="muted" style="margin-top:12px">Copiez-le dans un texto, Messenger ou un courriel. La personne s’inscrit elle-même et reçoit tout de suite son lien unique, son code QR et son portail.</p></div>
+        <img src="${qr(inscr)}" alt="Code QR de l’inscription" width="180" height="180"></div></div>
+      <div class="amb-kpi"><div><span>Ambassadeurs actifs</span><b>${as.filter((a) => a.actif).length}</b></div><div><span>Ventes grâce aux liens</span><b>${dollars(tot.v)}</b><span>${tot.n} commande${tot.n > 1 ? 's' : ''}</span></div>
+        <div><span>Points à utiliser</span><b>${pts(tot.solde)}</b><span>= ${dollars(tot.solde)} de services</span></div><div><span>Points échangés</span><b>${pts(tot.ut)}</b></div></div>
+      <div class="tscroll"><table><thead><tr><th>Ambassadeur</th><th>Lien</th><th>Clics</th><th>Ventes</th><th>Points</th><th>Solde</th><th></th></tr></thead><tbody>
+      ${as.map((a) => `<tr><td><b>${esc(a.prenom)} ${esc(a.nom)}</b>${a.actif ? '' : ' <span class="pill">Désactivé</span>'}<br><span class="muted">${esc(a.courriel)} · ${esc(a.telephone || '')}</span>${a.adresse ? `<br><span class="muted">${esc(a.adresse)}</span>` : ''}</td>
+        <td><b>${esc(a.code)}</b><br><span class="muted">${esc(lienAffil(a))}</span></td><td>${a.clics}</td><td>${a.b.n}<br><span class="muted">${dollars(a.b.ventesTotal)}</span></td>
+        <td>${pts(a.b.gagnes + a.b.ajustes)} gagnés<br><span class="muted">${pts(a.b.utilises)} échangés</span></td><td><b>${pts(a.b.solde)}</b></td>
+        <td><details class="gerer"><summary>Détail</summary>
+          ${a.b.ventes.map((v) => `<p class="muted">${esc(v.date)} · ${esc(v.numero)} · ${esc(v.client || '')} · ${dollars(v.montant)} · ${v.points ? '+' + pts(v.points) : esc(v.raison)}${v.ambassadeur_manuel ? ' (manuel)' : ''}</p>`).join('') || '<p class="muted">Aucune vente.</p>'}
+          ${a.b.echanges.map((e) => `<p class="muted">${esc(e.cree_le.slice(0, 10))} · ${e.type === 'echange' ? 'Échange ' + esc(e.code || '') + ' · −' : 'Ajustement · '}${pts(e.points)}${e.note ? ' · ' + esc(e.note) : ''}${e.qui ? ' · ' + esc(e.qui) : ''}</p>`).join('')}
+          </details>${bouton(a, 'mdp', 'Lien mot de passe')} ${a.actif ? bouton(a, 'desactiver', 'Désactiver') : bouton(a, 'activer', 'Réactiver')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun ambassadeur encore. Envoyez le lien d’inscription !</td></tr>'}
+      </tbody></table></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:18px">
+        <form method="post" action="/equipe/ambassadeurs/attribuer" class="card"><p class="lbl">Relier une commande</p><h3>Vente faite sans le lien</h3>
+          <p class="muted">Ex. une cliente qui achète à la caisse et dit qui l’envoie. Laissez « Aucun » pour détacher une commande.</p>
+          <label>Numéro de commande</label><input name="commande" required placeholder="AK1024" list="cmds">
+          <datalist id="cmds">${sansAttr.map((v) => `<option value="${esc(v.numero)}">${esc(v.date)} · ${esc(v.client || '')} · ${dollars(v.sous_total)}</option>`).join('')}</datalist>
+          <label>Ambassadeur</label><select name="code"><option value="">Aucun</option>${opts}</select>
+          <button class="btn">Relier</button></form>
+        <form method="post" action="/equipe/ambassadeurs/ajuster" class="card"><p class="lbl">Ajuster des points</p><h3>Ajouter ou retirer</h3>
+          <label>Ambassadeur</label><select name="code" required>${opts}</select>
+          <label>Points <span class="muted">(négatif pour retirer)</span></label><input name="points" required inputmode="decimal" placeholder="25">
+          <label>Raison</label><input name="note" required placeholder="Geste commercial, correction…">
+          <button class="btn">Enregistrer</button></form>
+        <form method="post" action="/equipe/ambassadeurs/reglages" class="card"><p class="lbl">Réglages</p><h3>Programme</h3>
+          <label>Pourcentage en points</label><input name="taux" type="number" min="1" max="50" value="${Math.round(tauxAmb() * 100)}">
+          <label>Page d’arrivée après un échange</label><input name="redirect" value="${esc(settings(db).amb_redirect || '/')}" placeholder="/collections/parcours">
+          <label>Collection où les points s’appliquent <span class="muted">(facultatif : identifiant Shopify)</span></label><input name="collection" value="${esc(collAmb())}" placeholder="gid://shopify/Collection/…">
+          <p class="muted">Par défaut : la collection « Échange de points · Ambassadeurs » (parcours, soins nocturnes et Momentum, jamais les soins de bio-optimisation). Pour permettre un nouveau produit, ajoutez-le à cette collection dans Shopify. Vide : le code s’appliquerait à tout ankhora.care.</p>
+          <button class="btn btn--line">Enregistrer</button></form>
+      </div>
+      <p class="muted" style="margin-top:14px">Les ventes arrivent avec la synchronisation Shopify (aux 15 minutes). Un achat compte quand il est payé ; une commande annulée ou remboursée retire ses points ; les achats de l’ambassadeur lui-même ne donnent pas de points.</p>${COPIER}`, { equipe: true });
+  }
+
   // ---------- Routeur ----------
 
   handler.synchroniser = synchroniser;
@@ -1822,6 +2091,72 @@ ${selPlage(r.plage)}
         return send(res, 200, pageCommande(f.t, cmd, `C’est réservé pour le <b>${esc(L.longDate(f.date))}</b>${np > 1 ? `, pour <b>${np} personnes</b>` : ''}.${ex.lignes.length ? `<br>Vos ajouts, à régler sur place : ${ex.lignes.map(esc).join(' · ')} (total ${argent(ex.total)} avant taxes).` : ''}`, true));
       }
 
+      // Ambassadeurs (public)
+      if (p.startsWith('/a/')) {
+        const code = decodeURIComponent(p.slice(3)).trim();
+        const a = AM.parCode(db, code);
+        if (a && a.actif) AM.clic(db, a.code);
+        return redirect(res, a && a.actif ? `${SITE()}/?amb=${encodeURIComponent(a.code)}` : SITE());
+      }
+      if (p === '/ambassadeur' && req.method === 'GET') { const a = ambQui(req); return a ? redirect(res, '/ambassadeur/portail') : send(res, 200, pageInscriptionAmb()); }
+      if (p === '/ambassadeur' && req.method === 'POST') {
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('ai' + ip) || []).filter((t) => t > Date.now() - 3600e3);
+        const f = await body(req);
+        if (essais.length >= 8) return send(res, 429, pageInscriptionAmb('Trop d’inscriptions d’ici. Réessaie dans une heure.', f));
+        if (!f.accord) return send(res, 400, pageInscriptionAmb('Coche la case pour confirmer que tu as compris le fonctionnement.', f));
+        let a;
+        try { a = AM.inscrire(db, f); } catch (e) { return send(res, 400, pageInscriptionAmb(e.message, f)); }
+        tries.set('ai' + ip, [...essais, Date.now()]);
+        A.nouvelAmbassadeur(a, `${BASE_URL()}/ambassadeur/portail`, lienAffil(a)).catch(() => {});
+        return redirect(res, '/ambassadeur/portail?bienvenue=1', cookieAmb(a.id));
+      }
+      if (p === '/ambassadeur/connexion') {
+        if (req.method !== 'POST') return send(res, 200, pageConnexionAmb());
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('ac' + ip) || []).filter((t) => t > Date.now() - 15 * 60e3);
+        if (essais.length >= 10) return send(res, 429, pageConnexionAmb('Trop d’essais. Réessaie dans 15 minutes.'));
+        const f = await body(req);
+        const a = AM.connecter(db, f.courriel, f.mdp || '');
+        if (!a) { tries.set('ac' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexionAmb('Courriel ou mot de passe incorrect.')); }
+        return redirect(res, '/ambassadeur/portail', cookieAmb(a.id));
+      }
+      if (p === '/ambassadeur/deconnexion') return redirect(res, '/ambassadeur/connexion', { 'Set-Cookie': 'ak_amb=; Path=/; Max-Age=0' });
+      if (p === '/ambassadeur/mdp') {
+        const t = url.searchParams.get('t') || '';
+        if (req.method === 'POST') {
+          const f = await body(req); const a = AM.parReinit(db, f.t);
+          if (!a) return send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau à hello@ankhora.care.'));
+          if (String(f.mdp || '').length < 8) return send(res, 400, pageReinitAmb(a, f.t, 'Au moins 8 caractères.'));
+          AM.definirMdp(db, a.id, f.mdp);
+          return redirect(res, '/ambassadeur/portail', cookieAmb(a.id));
+        }
+        const a = AM.parReinit(db, t);
+        return a ? send(res, 200, pageReinitAmb(a, t)) : send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau à hello@ankhora.care.'));
+      }
+      if (p === '/ambassadeur/portail' || p === '/ambassadeur/echanger' || p === '/ambassadeur/profil') {
+        const a = ambQui(req);
+        if (!a) return redirect(res, '/ambassadeur/connexion');
+        if (p === '/ambassadeur/profil' && req.method === 'POST') {
+          const f = await body(req);
+          db.prepare('UPDATE ambassadeurs SET telephone = ?, adresse = ? WHERE id = ?').run(String(f.telephone || '').trim().slice(0, 40), String(f.adresse || '').trim().slice(0, 200) || null, a.id);
+          return send(res, 200, pagePortailAmb(AM.parId(db, a.id), 'Profil enregistré.'));
+        }
+        if (p === '/ambassadeur/echanger' && req.method === 'POST') {
+          const f = await body(req);
+          if (!shopify.ankhora.configured()) return send(res, 503, pagePortailAmb(a, null, 'L’échange n’est pas encore ouvert. Écris à hello@ankhora.care.'));
+          try {
+            const r = await AM.echanger(db, a, f.points, shopify.ankhora.gql, { taux: tauxAmb(), collection: collAmb() });
+            return redirect(res, `${SITE()}/discount/${encodeURIComponent(r.code)}?redirect=${encodeURIComponent(settings(db).amb_redirect || '/')}`);
+          } catch (e) {
+            console.error('échange ambassadeur', e.message);
+            const m = /points|solde/.test(e.message) && !/Shopify/.test(e.message) ? e.message : 'L’échange n’a pas pu être créé. Tes points sont intacts : écris à hello@ankhora.care et on s’en occupe.';
+            return send(res, 400, pagePortailAmb(a, null, m));
+          }
+        }
+        return send(res, 200, pagePortailAmb(a, url.searchParams.get('bienvenue') ? `Bienvenue, ${esc(a.prenom)} ! Ton lien est prêt : copie-le et partage-le. Garde aussi l’adresse de ton portail : <b>${esc(BASE_URL())}/ambassadeur</b>` : null));
+      }
+
       // Équipe
       if (p === '/equipe/connexion' && req.method === 'POST') {
         const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
@@ -1908,6 +2243,26 @@ ${selPlage(r.plage)}
           }
           return send(res, 200, pageCourriel(m));
         }
+        if (p === '/equipe/ambassadeurs') return send(res, 200, pageAmbassadeurs(url.searchParams.get('ok'), url.searchParams.get('err')));
+        if (p.startsWith('/equipe/ambassadeurs/') && req.method === 'POST') {
+          const f = req._f; const retour = (k, m) => redirect(res, `/equipe/ambassadeurs?${k}=${encodeURIComponent(m)}`);
+          try {
+            if (p === '/equipe/ambassadeurs/modifier') {
+              const a = AM.parId(db, Number(f.id)); if (!a) return retour('err', 'Ambassadeur introuvable.');
+              if (f.faire === 'mdp') return send(res, 200, pageAmbassadeurs(null, null, `${BASE_URL()}/ambassadeur/mdp?t=${AM.lienReinit(db, a.id)}`));
+              AM.activer(db, a.id, f.faire === 'activer');
+              return retour('ok', `${a.prenom} ${a.nom} : ${f.faire === 'activer' ? 'réactivé' : 'désactivé'}.`);
+            }
+            if (p === '/equipe/ambassadeurs/attribuer') { const n = AM.attribuer(db, f.commande, f.code); return retour('ok', f.code ? `Commande ${n} reliée à ${f.code}.` : `Commande ${n} détachée.`); }
+            if (p === '/equipe/ambassadeurs/ajuster') { const a = AM.parCode(db, f.code); if (!a) return retour('err', 'Ambassadeur introuvable.'); AM.ajuster(db, a.id, f.points, f.note, res._moi.nom); return retour('ok', `Points ajustés pour ${a.prenom} ${a.nom}.`); }
+            if (p === '/equipe/ambassadeurs/reglages') {
+              const t = Number(f.taux); if (t >= 1 && t <= 50) setSetting(db, 'amb_taux', t / 100);
+              setSetting(db, 'amb_redirect', /^\/[\w\-/?=&.]*$/.test(f.redirect || '') ? f.redirect : '/');
+              setSetting(db, 'amb_collection', /^gid:\/\/shopify\/Collection\/\d+$/.test((f.collection || '').trim()) ? f.collection.trim() : '');
+              return retour('ok', 'Réglages du programme enregistrés.');
+            }
+          } catch (e) { return retour('err', e.message); }
+        }
         if (p === '/equipe/inventaire') return send(res, 200, pageInventaire(url.searchParams.get('ok')));
         if (p.startsWith('/equipe/inventaire/') && req.method === 'POST') {
           const f = req._f; const date = /^\d{4}-\d{2}-\d{2}$/.test(f.date || '') ? f.date : L.today();
@@ -1982,6 +2337,41 @@ ${selPlage(r.plage)}
         if (p === '/equipe/achats/synchro' && req.method === 'POST') {
           await synchroniser();
           return redirect(res, '/equipe/achats?ok=' + encodeURIComponent('Synchronisation terminée.'));
+        }
+        if (p === '/equipe/prospects') return send(res, 200, pageProspects((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('ok'), url.searchParams.get('suivi') === '1'));
+        if (p === '/equipe/prospects/fiche') return send(res, 200, pageFicheProspect(Number(url.searchParams.get('id')), url.searchParams.get('ok')));
+        if (p === '/equipe/prospects/note' && req.method === 'POST') {
+          const f = req._f; PR.ajouterNote(db, Number(f.id), { type: f.type, texte: f.texte, auteur: res._moi.nom });
+          return redirect(res, `/equipe/prospects/fiche?id=${Number(f.id)}&ok=${encodeURIComponent('Note ajoutée.')}`);
+        }
+        if (p === '/equipe/prospects/suivi' && req.method === 'POST') {
+          const f = req._f; PR.changerSuivi(db, Number(f.id), f);
+          return redirect(res, `/equipe/prospects/fiche?id=${Number(f.id)}&ok=${encodeURIComponent('Suivi enregistré.')}`);
+        }
+        if (p === '/equipe/prospects/importer' && req.method === 'GET') return send(res, 200, pageImportProspects(null));
+        if (p === '/equipe/prospects/importer' && req.method === 'POST') {
+          let f; try { f = await body(req, 30e6); } catch { return send(res, 413, pageImportProspects(null, 'Fichier trop gros (20 Mo maximum).')); }
+          let rows;
+          try { rows = X.lire(Buffer.from(f.donnees || '', 'base64'), f.nom); } catch (e) { return send(res, 400, pageImportProspects(null, e.message)); }
+          rows = rows.filter((r) => r.some((c) => c));
+          if (rows.length < 2) return send(res, 400, pageImportProspects(null, 'Le fichier est vide ou n’a pas de ligne de titres.'));
+          const tok = crypto.randomBytes(12).toString('hex');
+          for (const [k, v] of importsP) if (v.exp < Date.now()) importsP.delete(k);
+          importsP.set(tok, { nom: f.nom || 'fichier', source: f.source === 'meta' ? 'meta' : 'ghl', entetes: rows[0], rows: rows.slice(1), map: PR.deviner(rows[0]), exp: Date.now() + 3600e3 });
+          return send(res, 200, pageImportProspects(tok));
+        }
+        if ((p === '/equipe/prospects/importer/apercu' || p === '/equipe/prospects/importer/confirmer') && req.method === 'POST') {
+          const f = await body(req);
+          const im = importsP.get(f.t);
+          if (!im) return send(res, 200, pageImportProspects(null, 'L’aperçu a expiré. Choisissez le fichier de nouveau.'));
+          im.map = Object.fromEntries(PR.CHAMPS.map(([k]) => [k, f['m_' + k] === '' || f['m_' + k] === undefined ? undefined : Number(f['m_' + k])]).filter(([, v]) => v !== undefined));
+          if (p.endsWith('/apercu')) return send(res, 200, pageImportProspects(f.t));
+          const { prospects } = PR.preparer(im.rows, im.entetes, im.map, { source: im.source });
+          let n = 0, nv = 0;
+          db.exec('BEGIN');
+          try { for (const x of prospects) { const r = PR.enregistrer(db, x); n++; if (r.nouveau) nv++; } db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return send(res, 500, pageImportProspects(f.t, 'Erreur : ' + e.message)); }
+          importsP.delete(f.t);
+          return redirect(res, '/equipe/prospects?ok=' + encodeURIComponent(`${n} prospects importés de ${im.nom} (${nv} nouvelles fiches).`));
         }
         if (p === '/equipe/achats/importer' && req.method === 'GET') return send(res, 200, pageImport(null));
         if (p === '/equipe/achats/importer' && req.method === 'POST') {
@@ -2077,11 +2467,17 @@ ${selPlage(r.plage)}
         }
         if (p === '/equipe/annuler' && req.method === 'POST') {
           const f = await body(req);
-          db.prepare(`UPDATE reservations SET statut = 'annulee' WHERE id = ?`).run(Number(f.id));
+          const motif = L.annuler(db, Number(f.id), f.motif, res._moi && res._moi.nom);
           db.prepare(`UPDATE soins SET statut = 'annule' WHERE reservation_id = ?`).run(Number(f.id));
           S.suivreReservation(db, Number(f.id));
-          return redirect(res, `/equipe?date=${encodeURIComponent(f.date || L.today())}&ok=${encodeURIComponent('Réservation annulée.')}`);
+          return redirect(res, `/equipe?date=${encodeURIComponent(f.date || L.today())}&ok=${encodeURIComponent(motif === 'absent' ? 'Absence notée.' : 'Réservation annulée.')}`);
         }
+        if (p === '/equipe/retablir' && req.method === 'POST') {
+          const f = await body(req);
+          const r = L.retablir(db, Number(f.id), f.passer === '1');
+          return redirect(res, `/equipe?date=${encodeURIComponent(f.date || L.today())}&${r.ok ? 'ok=' + encodeURIComponent('Réservation remise.') : 'ok=' + encodeURIComponent('Impossible de la remettre : ' + r.raison)}`);
+        }
+        if (p === '/equipe/annulations') return send(res, 200, pageAnnulations(url.searchParams.get('du'), url.searchParams.get('au')));
         if (p === '/equipe/nouveautes') {
           // Réservations faites en ligne depuis la dernière vue (pour l’avis dans le tableau)
           const depuis = Number(url.searchParams.get('depuis')) || 0;
