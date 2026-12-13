@@ -197,7 +197,11 @@ function lister(db, { q = '', etape = '', suivi = false, question = '', reponse 
   const aSuivre = rows.filter((r) => r.suivi).length;
   // Réponses au formulaire de chaque prospect, et la liste des questions (pour regrouper et prioriser les appels)
   const questions = {};
+  // V5.2 : toutes les notes (setter, closer, appels, notes importées), la plus récente en premier
+  const parP = {};
+  for (const h of db.prepare('SELECT prospect_id, type, date, auteur, texte FROM prospect_historique ORDER BY COALESCE(date, cree_le) DESC, id DESC').all()) (parP[h.prospect_id] = parP[h.prospect_id] || []).push(h);
   for (const r of rows) {
+    r.notes = parP[r.id] || [];
     r.rep = r.reponses ? JSON.parse(r.reponses) : {};
     for (const k of Object.keys(r.rep)) questions[k] = (questions[k] || 0) + 1;
   }
@@ -205,7 +209,7 @@ function lister(db, { q = '', etape = '', suivi = false, question = '', reponse 
   if (suivi) rows = rows.filter((r) => r.suivi).sort((a, b) => String(a.suivi_date || '9999').localeCompare(String(b.suivi_date || '9999')));
   if (q) {
     const t = plat(q); const tel = chiffres(q);
-    rows = rows.filter((r) => plat(`${r.prenom} ${r.nom} ${r.courriel} ${r.campagne} ${r.assigne}`).includes(t) || (tel.length >= 4 && chiffres(r.telephone).includes(tel)));
+    rows = rows.filter((r) => plat(`${r.prenom} ${r.nom} ${r.courriel} ${r.campagne} ${r.assigne} ${r.notes.map((h) => h.texte).join(' ')} ${Object.values(r.rep).join(' ')}`).includes(t) || (tel.length >= 4 && chiffres(r.telephone).includes(tel)));
   }
   let groupes = null;
   if (question && questions[question]) {

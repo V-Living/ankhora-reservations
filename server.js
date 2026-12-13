@@ -202,35 +202,40 @@ function createApp(db) {
   // ---------- Prospects (listes Meta et GoHighLevel) ----------
   const importsP = new Map();
   const pillP = (src) => `<span class="pill">${esc(PR.SOURCES[src] || src)}</span>`;
-  function pageProspects(q, etape, ok, suivi, question, reponse) {
+  function pageProspects(q, etape, ok, suivi, question, reponse, rep) {
     const { rows, etapes, aSuivre, total, questions, groupes } = PR.lister(db, { q, etape, suivi, question, reponse });
     const lienR = (v) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(etape ? { etape } : {}), question, ...(v ? { reponse: v } : {}) })}`;
     const lienE = (e) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(e ? { etape: e } : {}), ...(question ? { question } : {}) })}`;
     const qs = Object.keys(questions);
-    // V5.1 : toutes les réponses au questionnaire, dans une boîte à dérouler
-    const boite = (r) => {
+    // V5.2 : sous chaque prospect, une bande pleine largeur avec toutes ses notes au complet (c'est là que sont ses vraies réponses);
+    // les réponses au questionnaire Meta s'affichent seulement sur demande
+    const voirRep = rep === '1';
+    const lienRep = (v) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(etape ? { etape } : {}), ...(suivi ? { suivi: '1' } : {}), ...(question ? { question } : {}), ...(reponse ? { reponse } : {}), ...(v ? { rep: v } : {}) })}`;
+    const ncol = groupes ? 6 : 5;
+    const ligneNotes = (r) => {
       const ks = Object.keys(r.rep);
-      if (!ks.length) return '<span class="muted">—</span>';
-      return `<details class="rep"><summary>Voir les ${ks.length} réponse${ks.length > 1 ? 's' : ''}</summary><dl>${ks.map((k) => `<dt>${esc(k)}</dt><dd>${esc(r.rep[k])}</dd>`).join('')}</dl></details>`;
+      const notes = r.notes.length ? r.notes.map((h) => `<div class="note"><div class="q">${esc(PR.TYPES[h.type] || 'Note')}${h.date ? ' · ' + esc(String(h.date).slice(0, 10)) : ''}${h.auteur ? ' · ' + esc(h.auteur) : ''}</div><div class="a">${esc(h.texte)}</div></div>`).join('') : '<p class="muted" style="margin:0">Aucune note pour l’instant.</p>';
+      const reps = voirRep && ks.length ? `<div class="repgrid">${ks.map((k) => `<div class="repq"><div class="q">${esc(k)}</div><div class="a">${esc(r.rep[k]) || '—'}</div></div>`).join('')}</div>` : '';
+      return `<tr class="reprow"><td colspan="${ncol}">${notes}${reps}</td></tr>`;
     };
     const auj = L.today();
     return page('Prospects', `<p class="lbl">Ventes</p><h1>Prospects</h1>
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
       <p class="muted">Les personnes inscrites par les pubs Meta et suivies par les setters et les closers. ${total} au total.</p>
-      <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q)}" placeholder="Nom, téléphone, courriel, campagne"></div>${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<button class="btn btn--line">Chercher</button> <a class="btn btn--line" href="/equipe/prospects/importer">Importer un fichier</a></form>
-      <style>.rep summary{cursor:pointer;color:#B07A55;font-weight:600;white-space:nowrap}.rep dl{margin:8px 0 0;min-width:260px;max-width:420px}.rep dt{font-size:12px;color:#7A716A;margin-top:8px}.rep dd{margin:2px 0 0}</style>
+      <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q)}" placeholder="Nom, téléphone, courriel, ou un mot dans les notes"></div>${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<button class="btn btn--line">Chercher</button> <a class="btn btn--line" href="/equipe/prospects/importer">Importer un fichier</a></form>
+      <style>.reprow td{background:#F6F1EA;border-top:0;padding:6px 16px 20px}.reprow .note{background:#fff;border:1px solid #E4DACB;border-radius:10px;padding:12px 14px;margin:0 0 8px}.reprow .q{font-size:12px;color:#7A716A;line-height:1.4}.reprow .a{margin-top:4px;font-size:15px;line-height:1.55;white-space:pre-wrap;word-break:break-word}.repgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px 16px;margin-top:4px}.repq{border:1px dashed #E4DACB;border-radius:10px;padding:8px 12px}.repq .a{font-size:14px;font-weight:600}</style>
       ${qs.length ? `<form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">${q ? `<input type="hidden" name="q" value="${esc(q)}">` : ''}${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<div style="flex:1;min-width:260px"><label>Regrouper selon la réponse à</label><select name="question" onchange="this.form.submit()"><option value="">— aucune question —</option>${qs.map((k) => `<option value="${esc(k)}"${k === question ? ' selected' : ''}>${esc(k)} (${questions[k]})</option>`).join('')}</select></div><noscript><button class="btn btn--line">Regrouper</button></noscript></form>` : ''}
       ${groupes ? `<p><span class="muted">Réponses à « ${esc(question)} » :</span> <a class="pill ${reponse ? '' : 'pill--e'}" href="${lienR('')}">Toutes</a> ${Object.entries(groupes).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<a class="pill ${v === reponse ? 'pill--e' : ''}" href="${lienR(v)}">${esc(v)} (${n})</a>`).join(' ')}</p>` : ''}
+      ${qs.length ? `<p><a class="pill" href="${lienRep(voirRep ? '' : '1')}">${voirRep ? 'Masquer les réponses au questionnaire' : 'Afficher aussi les réponses au questionnaire'}</a></p>` : ''}
       <p><a class="pill ${suivi ? 'pill--e' : ''}" href="/equipe/prospects?suivi=1"><b>Suivis à faire (${aSuivre})</b></a> <a class="pill ${etape || suivi ? '' : 'pill--e'}" href="${lienE('')}">Toutes (${total})</a> ${Object.entries(etapes).map(([e, n]) => `<a class="pill ${e === etape ? 'pill--e' : ''}" href="${lienE(e)}">${esc(e)} (${n})</a>`).join(' ')}</p>
-      ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Personne</th>${groupes ? `<th>${esc(question)}</th>` : ''}<th>Étape</th><th>Prochaine étape</th><th>Source</th><th>Entrée</th><th>Dernière note</th><th>Réponses au questionnaire</th></tr></thead><tbody>
+      ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Personne</th>${groupes ? `<th>${esc(question)}</th>` : ''}<th>Étape</th><th>Prochaine étape</th><th>Source</th><th>Entrée</th></tr></thead><tbody>
         ${rows.map((r) => `<tr><td><a href="/equipe/prospects/fiche?id=${r.id}"><b>${esc([r.prenom, r.nom].filter(Boolean).join(' ') || '—')}</b></a><br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
           ${groupes ? `<td><b>${esc(r.rep[question] || '—')}</b></td>` : ''}
           <td>${esc(r.etape || '—')}${r.assigne ? `<br><span class="muted">${esc(r.assigne)}</span>` : ''}</td>
           <td>${esc(r.prochaine_etape || '—')}${r.suivi ? `<br><span class="pill ${r.suivi_date && r.suivi_date <= auj ? 'pill--e' : ''}">Suivi ${r.suivi_date ? esc(r.suivi_date) : 'à faire'}</span>` : ''}${r.achat ? `<br><span class="muted">Achat : ${esc(r.achat)}</span>` : ''}</td>
           <td>${pillP(r.source)}${r.campagne ? `<br><span class="muted">${esc(r.campagne)}</span>` : ''}</td>
           <td>${esc(r.date_source || r.cree_le.slice(0, 10))}</td>
-          <td>${r.derniere_note ? esc(r.derniere_note.slice(0, 120)) + (r.derniere_note.length > 120 ? '…' : '') : '<span class="muted">—</span>'}${r.n_notes > 1 ? `<br><span class="muted">${r.n_notes} notes</span>` : ''}</td>
-          <td>${boite(r)}</td></tr>`).join('')}
+          </tr>${ligneNotes(r)}`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun prospect pour l’instant. Importez la liste de GoHighLevel ou d’une pub Meta.</p>'}`, { equipe: true });
   }
   function pageFicheProspect(id, ok) {
@@ -1825,8 +1830,16 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         <label for="courriel">Courriel</label><input id="courriel" name="courriel" type="email" required autocomplete="email">
         <label for="mdp">Mot de passe</label><input id="mdp" name="mdp" type="password" required autocomplete="current-password">
         <button class="btn">Ouvrir mon portail</button>
-        <p class="muted" style="margin-top:14px">Mot de passe oublié ? Écris à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelle au ${PHONE} : on t’envoie un lien pour en choisir un nouveau.</p>
+        <p class="muted" style="margin-top:14px"><a href="/ambassadeur/oubli">Mot de passe oublié ?</a> On t’envoie un lien par courriel pour en choisir un nouveau.</p>
         <p class="muted">Pas encore ambassadeur ? <a href="/ambassadeur">Inscris-toi ici</a>.</p></form>`, { hero: { ...heroAmb, title: 'Ton portail', sub: 'Ton lien, tes ventes, tes points.' } });
+  }
+  function pageOubliAmb(ok, err) {
+    return page('Mot de passe oublié', `${err ? `<p class="err">${esc(err)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <form method="post" action="/ambassadeur/oubli" class="card"><p class="lbl">Portail ambassadeur</p><h2>Mot de passe oublié</h2>
+        <p class="muted">Écris le courriel de ton inscription. On t’envoie un lien, valable 24 heures, pour choisir un nouveau mot de passe.</p>
+        <label for="courriel">Courriel</label><input id="courriel" name="courriel" type="email" required autocomplete="email">
+        <button class="btn">Recevoir le lien</button>
+        <p class="muted" style="margin-top:14px"><a href="/ambassadeur/connexion">Retour à la connexion</a></p></form>`, { hero: { ...heroAmb, title: 'Ton portail', sub: 'Un nouveau mot de passe en deux minutes.' } });
   }
   function pagePortailAmb(a, msg, err) {
     const b = AM.bilan(db, a, tauxAmb());
@@ -1863,6 +1876,24 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         <p class="muted" style="margin-top:14px"><a href="/ambassadeur/deconnexion">Me déconnecter</a></p></form>${COPIER}`,
     { hero: { eyebrow: 'Ambassadeur Ankhora', title: `Bonjour ${esc(a.prenom)}`, sub: 'Merci de faire rayonner Ankhora.', img: photo('terrasse') } });
   }
+  /** V6 : l'équipe voit le portail d'un ambassadeur exactement comme lui, en lecture seule (aucun bouton n'agit, aucune connexion à son compte) */
+  function pageApercuAmb(id) {
+    const as = AM.liste(db, tauxAmb());
+    const i = as.findIndex((x) => x.id === id);
+    if (i < 0) return page('Ambassadeur', '<h1>Ambassadeur introuvable</h1><p><a href="/equipe/ambassadeurs">← Ambassadeurs</a></p>', { equipe: true });
+    const a = AM.parId(db, id);
+    const prec = as[i - 1]; const suiv = as[i + 1];
+    const barre = `<div style="position:sticky;top:0;z-index:50;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#C57B4E;color:#fff;padding:12px 20px;font-family:'Source Sans 3',Arial,sans-serif">
+      <a class="btn btn--line btn--sm" href="/equipe/ambassadeurs" style="color:#fff;border-color:#fff">← Ambassadeurs</a>
+      <span style="flex:1;min-width:220px">Ce que voit <b>${esc(a.prenom)} ${esc(a.nom)}</b> (${i + 1} sur ${as.length}). Lecture seule : rien ne peut être changé ici.</span>
+      ${prec ? `<a class="btn btn--line btn--sm" style="color:#fff;border-color:#fff" href="/equipe/ambassadeurs/voir?id=${prec.id}">← ${esc(prec.prenom)}</a>` : ''}
+      ${suiv ? `<a class="btn btn--line btn--sm" style="color:#fff;border-color:#fff" href="/equipe/ambassadeurs/voir?id=${suiv.id}">${esc(suiv.prenom)} →</a>` : ''}</div>`;
+    let html = pagePortailAmb(a).replace('<body class="cl">', '<body class="cl">' + barre);
+    // Lecture seule : les formulaires ne s'envoient pas et la déconnexion ne fait rien
+    html = html.split('method="post" action="/ambassadeur/').join('onsubmit="return false" data-apercu="/ambassadeur/')
+      .split('href="/ambassadeur/deconnexion"').join('href="#"');
+    return html.replace('</head>', '<style>form[data-apercu] button,form[data-apercu] input{pointer-events:none;opacity:.55}</style></head>');
+  }
   function pageReinitAmb(a, t, err) {
     return page('Nouveau mot de passe', `${err ? `<p class="err">${esc(err)}</p>` : ''}<form method="post" class="card"><p class="lbl">Portail ambassadeur</p><h2>Bonjour ${esc(a.prenom)}, choisis ton mot de passe</h2>
       <input type="hidden" name="t" value="${esc(t)}"><label for="mdp">Nouveau mot de passe (8 caractères ou plus)</label><input id="mdp" name="mdp" type="password" required minlength="8" autocomplete="new-password">
@@ -1886,13 +1917,13 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       <div class="amb-kpi"><div><span>Ambassadeurs actifs</span><b>${as.filter((a) => a.actif).length}</b></div><div><span>Ventes grâce aux liens</span><b>${dollars(tot.v)}</b><span>${tot.n} commande${tot.n > 1 ? 's' : ''}</span></div>
         <div><span>Points à utiliser</span><b>${pts(tot.solde)}</b><span>= ${dollars(tot.solde)} de services</span></div><div><span>Points échangés</span><b>${pts(tot.ut)}</b></div></div>
       <div class="tscroll"><table><thead><tr><th>Ambassadeur</th><th>Lien</th><th>Clics</th><th>Ventes</th><th>Points</th><th>Solde</th><th></th></tr></thead><tbody>
-      ${as.map((a) => `<tr><td><b>${esc(a.prenom)} ${esc(a.nom)}</b>${a.actif ? '' : ' <span class="pill">Désactivé</span>'}<br><span class="muted">${esc(a.courriel)} · ${esc(a.telephone || '')}</span>${a.adresse ? `<br><span class="muted">${esc(a.adresse)}</span>` : ''}</td>
+      ${as.map((a) => `<tr><td><a href="/equipe/ambassadeurs/voir?id=${a.id}"><b>${esc(a.prenom)} ${esc(a.nom)}</b></a>${a.actif ? '' : ' <span class="pill">Désactivé</span>'}<br><span class="muted">${esc(a.courriel)} · ${esc(a.telephone || '')}</span>${a.adresse ? `<br><span class="muted">${esc(a.adresse)}</span>` : ''}</td>
         <td><b>${esc(a.code)}</b><br><span class="muted">${esc(lienAffil(a))}</span></td><td>${a.clics}</td><td>${a.b.n}<br><span class="muted">${dollars(a.b.ventesTotal)}</span></td>
         <td>${pts(a.b.gagnes + a.b.ajustes)} gagnés<br><span class="muted">${pts(a.b.utilises)} échangés</span></td><td><b>${pts(a.b.solde)}</b></td>
         <td><details class="gerer"><summary>Détail</summary>
           ${a.b.ventes.map((v) => `<p class="muted">${esc(v.date)} · ${esc(v.numero)} · ${esc(v.client || '')} · ${dollars(v.montant)} · ${v.points ? '+' + pts(v.points) : esc(v.raison)}${v.ambassadeur_manuel ? ' (manuel)' : ''}</p>`).join('') || '<p class="muted">Aucune vente.</p>'}
           ${a.b.echanges.map((e) => `<p class="muted">${esc(e.cree_le.slice(0, 10))} · ${e.type === 'echange' ? 'Échange ' + esc(e.code || '') + ' · −' : 'Ajustement · '}${pts(e.points)}${e.note ? ' · ' + esc(e.note) : ''}${e.qui ? ' · ' + esc(e.qui) : ''}</p>`).join('')}
-          </details>${bouton(a, 'mdp', 'Lien mot de passe')} ${a.actif ? bouton(a, 'desactiver', 'Désactiver') : bouton(a, 'activer', 'Réactiver')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun ambassadeur encore. Envoyez le lien d’inscription !</td></tr>'}
+          </details><a class="btn btn--sm" href="/equipe/ambassadeurs/voir?id=${a.id}">Voir ce que l’ambassadeur voit</a> ${bouton(a, 'mdp', 'Lien mot de passe')} ${a.actif ? bouton(a, 'desactiver', 'Désactiver') : bouton(a, 'activer', 'Réactiver')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Aucun ambassadeur encore. Envoyez le lien d’inscription !</td></tr>'}
       </tbody></table></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:18px">
         <form method="post" action="/equipe/ambassadeurs/attribuer" class="card"><p class="lbl">Relier une commande</p><h3>Vente faite sans le lien</h3>
@@ -2134,18 +2165,32 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (!a) { tries.set('ac' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexionAmb('Courriel ou mot de passe incorrect.')); }
         return redirect(res, '/ambassadeur/portail', cookieAmb(a.id));
       }
+      if (p === '/ambassadeur/oubli') {
+        if (req.method !== 'POST') return send(res, 200, pageOubliAmb());
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('ao' + ip) || []).filter((t) => t > Date.now() - 3600e3);
+        if (essais.length >= 5) return send(res, 429, pageOubliAmb(null, 'Trop de demandes d’ici. Réessaie dans une heure.'));
+        tries.set('ao' + ip, [...essais, Date.now()]);
+        const f = await body(req);
+        const a = AM.parCourriel(db, f.courriel);
+        if (a) {
+          const lien = `${BASE_URL()}/ambassadeur/mdp?t=${AM.lienReinit(db, a.id, 24)}`;
+          A.oubliAmbassadeur(a, lien).catch(() => {});
+        }
+        return send(res, 200, pageOubliAmb('Si ce courriel est inscrit, tu vas recevoir un lien dans quelques minutes. Regarde aussi dans tes courriels indésirables.'));
+      }
       if (p === '/ambassadeur/deconnexion') return redirect(res, '/ambassadeur/connexion', { 'Set-Cookie': 'ak_amb=; Path=/; Max-Age=0' });
       if (p === '/ambassadeur/mdp') {
         const t = url.searchParams.get('t') || '';
         if (req.method === 'POST') {
           const f = await body(req); const a = AM.parReinit(db, f.t);
-          if (!a) return send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau à hello@ankhora.care.'));
+          if (!a) return send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau avec « Mot de passe oublié ».'));
           if (String(f.mdp || '').length < 8) return send(res, 400, pageReinitAmb(a, f.t, 'Au moins 8 caractères.'));
           AM.definirMdp(db, a.id, f.mdp);
           return redirect(res, '/ambassadeur/portail', cookieAmb(a.id));
         }
         const a = AM.parReinit(db, t);
-        return a ? send(res, 200, pageReinitAmb(a, t)) : send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau à hello@ankhora.care.'));
+        return a ? send(res, 200, pageReinitAmb(a, t)) : send(res, 410, pageConnexionAmb('Ce lien n’est plus valide. Demande-en un nouveau avec « Mot de passe oublié ».'));
       }
       if (p === '/ambassadeur/portail' || p === '/ambassadeur/echanger' || p === '/ambassadeur/profil') {
         const a = ambQui(req);
@@ -2257,6 +2302,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           return send(res, 200, pageCourriel(m));
         }
         if (p === '/equipe/ambassadeurs') return send(res, 200, pageAmbassadeurs(url.searchParams.get('ok'), url.searchParams.get('err')));
+        if (p === '/equipe/ambassadeurs/voir' && req.method === 'GET') return send(res, 200, pageApercuAmb(Number(url.searchParams.get('id'))));
         if (p.startsWith('/equipe/ambassadeurs/') && req.method === 'POST') {
           const f = req._f; const retour = (k, m) => redirect(res, `/equipe/ambassadeurs?${k}=${encodeURIComponent(m)}`);
           try {
@@ -2351,7 +2397,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           await synchroniser();
           return redirect(res, '/equipe/achats?ok=' + encodeURIComponent('Synchronisation terminée.'));
         }
-        if (p === '/equipe/prospects') return send(res, 200, pageProspects((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('ok'), url.searchParams.get('suivi') === '1', url.searchParams.get('question') || '', url.searchParams.get('reponse') || ''));
+        if (p === '/equipe/prospects') return send(res, 200, pageProspects((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('ok'), url.searchParams.get('suivi') === '1', url.searchParams.get('question') || '', url.searchParams.get('reponse') || '', url.searchParams.get('rep') || ''));
         if (p === '/equipe/prospects/fiche') return send(res, 200, pageFicheProspect(Number(url.searchParams.get('id')), url.searchParams.get('ok')));
         if (p === '/equipe/prospects/note' && req.method === 'POST') {
           const f = req._f; PR.ajouterNote(db, Number(f.id), { type: f.type, texte: f.texte, auteur: res._moi.nom });
