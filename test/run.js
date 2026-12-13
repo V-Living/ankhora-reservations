@@ -683,6 +683,29 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(r.status, 303, 'nouveau mot de passe');
   r = await fetch(base + '/ambassadeur/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=AMELIE%40ex.com&mdp=nouveaumdp9' });
   assert.strictEqual(r.status, 303, 'connexion ambassadeur');
+  // V6 : mot de passe oublié en libre-service et courriel de bienvenue
+  html = await (await fetch(base + '/equipe/ambassadeurs', { headers: { cookie } })).text();
+  assert.ok(html.includes('/equipe/ambassadeurs/voir?id=' + amb.id) && html.includes('Voir ce que l’ambassadeur voit'), 'bouton aperçu');
+  html = await (await fetch(base + '/equipe/ambassadeurs/voir?id=' + amb.id, { headers: { cookie } })).text();
+  assert.ok(html.includes('Lecture seule') && html.includes('Bonjour Amélie') && html.includes('Mes points') && !html.includes('method="post" action="/ambassadeur/'), 'aperçu du portail en lecture seule');
+  r = await fetch(base + '/equipe/ambassadeurs/voir?id=' + amb.id, { redirect: 'manual' });
+  { const t = await r.text(); assert.ok(!t.includes('Mes points') && !t.includes('Lecture seule'), 'aperçu réservé à l’équipe'); }
+  html = await (await fetch(base + '/ambassadeur/connexion')).text();
+  assert.ok(html.includes('href="/ambassadeur/oubli"'), 'lien mot de passe oublié');
+  r = await fetch(base + '/ambassadeur/oubli', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=AMELIE%40ex.com' });
+  html = await r.text();
+  assert.ok(r.status === 200 && html.includes('Si ce courriel est inscrit'), 'demande de lien');
+  const aR = db2.prepare("SELECT reinit_exp FROM ambassadeurs WHERE courriel = 'amelie@ex.com'").get();
+  assert.ok(aR.reinit_exp > Date.now() + 23 * 3600e3 && aR.reinit_exp < Date.now() + 25 * 3600e3, 'lien valable 24 h');
+  html = await (await fetch(base + '/ambassadeur/oubli', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=inconnu%40ex.com' })).text();
+  assert.ok(html.includes('Si ce courriel est inscrit'), 'même réponse pour un courriel inconnu');
+  {
+    const AV = require('../src/avis');
+    const cb = AV.courrielBienvenue({ prenom: 'Amélie', code: 'AMELIEX7K', courriel: 'amelie@ex.com' }, 'https://reservations.ankhora.care/ambassadeur/portail', 'https://reservations.ankhora.care/a/AMELIEX7K');
+    assert.ok(cb.sujet.includes('Bienvenue') && cb.html.includes('/a/AMELIEX7K') && cb.html.includes('L’équipe Ankhora') && cb.html.includes('Mot de passe oublié') && !/Val\b/.test(cb.html), 'courriel de bienvenue');
+    const co = AV.courrielOubli({ prenom: 'Amélie' }, 'https://x/ambassadeur/mdp?t=abc');
+    assert.ok(co.html.includes('24 heures') && co.html.includes('mdp?t=abc'), 'courriel mot de passe oublié');
+  }
 
   // ---------- V5 : prospects (Meta et GoHighLevel), annulations et absences, 30 jours passés ----------
   {
@@ -730,9 +753,20 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.strictEqual(PR.lister(db2, { suivi: true }).rows.length, 1, 'suivis à faire');
     html = await (await fetch(base + '/equipe/prospects?suivi=1', { headers: { cookie } })).text();
     assert.ok(html.includes('Suivis à faire (1)') && html.includes('Envoyer le lien'), 'liste des suivis');
-    // V5.1 : réponses dans une boîte à dérouler, et regroupement par réponse
+    // V5.2 : réponses en pleine largeur sous chaque prospect, et regroupement par réponse
     html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
-    assert.ok(html.includes('Voir les 1 réponse') && html.includes('Réponses au questionnaire'), 'boîte des réponses');
+    assert.ok(html.includes('class="reprow"') && html.includes('class="note"') && html.includes('Afficher aussi les réponses au questionnaire') && !html.includes('<div class="q">Quel état te parle?</div>'), 'notes en pleine largeur, questionnaire caché');
+    html = await (await fetch(base + '/equipe/prospects?rep=1', { headers: { cookie } })).text();
+    assert.ok(html.includes('<div class="q">Quel état te parle?</div>') && html.includes('Masquer les réponses au questionnaire'), 'questionnaire sur demande');
+    {
+      const pid = PR.lister(db2, {}).rows[0].id;
+      const longue = 'Elle veut un team building pour 12 personnes en mars, budget à confirmer avec sa directrice. ' + 'x'.repeat(300) + ' fin-de-note';
+      PR.ajouterNote(db2, pid, { type: 'setter', texte: longue, auteur: 'Setter', date: '2026-12-13' });
+      html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+      assert.ok(html.includes('fin-de-note'), 'note complète, jamais coupée');
+      assert.strictEqual(PR.lister(db2, { q: 'directrice' }).rows.length, 1, 'recherche dans les notes');
+      db2.prepare('DELETE FROM prospect_historique WHERE texte = ?').run(longue);
+    }
     html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?'), { headers: { cookie } })).text();
     assert.ok(html.includes('Regrouper selon la réponse à') && html.includes('Calme (1)'), 'regroupement par réponse');
     html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?') + '&reponse=Calme', { headers: { cookie } })).text();
