@@ -730,6 +730,17 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.strictEqual(PR.lister(db2, { suivi: true }).rows.length, 1, 'suivis à faire');
     html = await (await fetch(base + '/equipe/prospects?suivi=1', { headers: { cookie } })).text();
     assert.ok(html.includes('Suivis à faire (1)') && html.includes('Envoyer le lien'), 'liste des suivis');
+    // V5.1 : réponses dans une boîte à dérouler, et regroupement par réponse
+    html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+    assert.ok(html.includes('Voir les 1 réponse') && html.includes('Réponses au questionnaire'), 'boîte des réponses');
+    html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?'), { headers: { cookie } })).text();
+    assert.ok(html.includes('Regrouper selon la réponse à') && html.includes('Calme (1)'), 'regroupement par réponse');
+    html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?') + '&reponse=Calme', { headers: { cookie } })).text();
+    assert.ok(html.includes('TestA') && !html.includes('TestB'), 'filtre par réponse');
+    assert.strictEqual(PR.lister(db2, { question: 'Quel état te parle?', reponse: 'Sans réponse' }).rows.length, 1, 'sans réponse');
+    // Une question du formulaire reste une réponse même si un mot ressemble à un champ
+    const mq = PR.deviner(['Nom', 'Téléphone', 'As-tu déjà acheté un parcours?', 'Quand veux-tu qu’on t’appelle?', 'Suivi']);
+    assert.deepStrictEqual([mq.achat, mq.appels, mq.suivi_date], [undefined, undefined, 4], 'questions gardées comme réponses');
     // « Prochaine étape » ne doit pas être prise pour l'étape du pipeline
     const mp = PR.deviner(['Name', 'Prochaine étape', 'Pipeline Stage', 'Note setter', 'Note closer']);
     assert.deepStrictEqual([mp.prochaine_etape, mp.etape, mp.setter, mp.closer], [1, 2, 3, 4], 'colonnes de suivi reconnues');
