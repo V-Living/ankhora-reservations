@@ -189,12 +189,16 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM reservations').get().n, avant, 'aperçu sans enregistrement');
   html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
   assert.ok(html.includes('Anne Test') && html.includes('L’Expansive'));
-  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Walk-in', personnes: '2' }, { cookie });
+  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Sans état', personnes: '1' }, { cookie });
+  assert.strictEqual(r.status, 400, 'profondeur sans état refusée');
+  html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Profondeur du parcours') && html.includes('optgroup label="Parcours (profondeur)"'), 'profondeur et état côte à côte');
+  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Walk-in', personnes: '2' }, { cookie });
   assert.strictEqual(r.status, 303);
   const rid = db2.prepare("SELECT id FROM reservations WHERE nom = 'Walk-in'").get().id;
   html = await (await fetch(`${base}/equipe/modifier?id=${rid}`, { headers: { cookie } })).text();
   assert.ok(html.includes('Modifier la réservation'));
-  r = await post('/equipe/modifier', { id: String(rid), date: m[1], produit: 'ankhora-exploration', nom: 'Walk-in modifié', personnes: '2', hors: '1', repas_diner_0: 'Poké saumon', repas_diner_0_q: '2' }, { cookie });
+  r = await post('/equipe/modifier', { id: String(rid), date: m[1], produit: 'ankhora-exploration', etat: 'Clarté mentale', nom: 'Walk-in modifié', personnes: '2', hors: '1', repas_diner_0: 'Poké saumon', repas_diner_0_q: '2' }, { cookie });
   html = await (await fetch(`${base}/equipe/cuisine?du=${m[1]}&au=${m[1]}`, { headers: { cookie } })).text();
   assert.ok(html.includes('3 × Poké saumon'), 'cuisine');
   html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
@@ -272,7 +276,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   html = await (await fetch(`${base}/equipe?date=${m[1]}`, { headers: { cookie } })).text();
   assert.ok(html.includes('Soins du jour'));
   // Ajouter un soin directement depuis la journée
-  assert.ok(html.includes('+ Ajouter un soin vendu sur place'));
+  assert.ok(html.includes('+ Ajouter un soin'));
   r = await post('/equipe/soins/ajouter', { date: m[1], retour: 'journee', type: 'Crânio-sensoriel', duree: '45', client: 'Sur place Test', therapeute: String(julie), commande: '#ak1003' }, { cookie });
   assert.strictEqual(r.status, 303); assert.ok(r.headers.get('location').startsWith(`/equipe?date=${m[1]}`));
   assert.strictEqual(db2.prepare("SELECT therapeute_id FROM soins WHERE client = 'Sur place Test'").get().therapeute_id, julie);
@@ -290,7 +294,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(settings(db2).places_par_jour, 10);
   assert.ok(L.espaces(db2).some((e) => e.nom === 'La Lumineuse'));
   // Recherche équipe
-  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Élodie Bélanger', courriel: 'Elo.B@Exemple.ca', telephone: '(450) 555-0199', commande: 'ak1077', hors: '1' }, { cookie });
+  r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Élodie Bélanger', courriel: 'Elo.B@Exemple.ca', telephone: '(450) 555-0199', commande: 'ak1077', hors: '1' }, { cookie });
   assert.strictEqual(r.status, 303, 'réservation équipe enregistrée');
   shopify.chercherCommandes = async () => [
     { name: 'AK1077', nom: 'Élodie Bélanger', email: 'elo.b@exemple.ca', telephone: '', creee: m[1] + 'T10:00:00Z', annulee: false, lignes: ['Parcours Signature'] },
@@ -337,13 +341,13 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   {
     // Réservation faite par l'équipe avec le numéro de commande → l'achat passe à « Tout réservé »
     db2.prepare("INSERT INTO achats (cle, source, numero, nom, libelle, produit, quantite, utilise, statut, ligne_id) VALUES ('t-88', 'ancien', 'CL8888', 'Test Huit', 'Parcours', 'ancien-essentiel', 2, 0, 'actif', 'L-88')").run();
-    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'Autre nom', personnes: '1', commande: 'cl8888', hors: '1' }, { cookie });
+    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Autre nom', personnes: '1', commande: 'cl8888', hors: '1' }, { cookie });
     assert.strictEqual(r.status, 303);
     const apres = AC.lister(db2, { q: 'CL8888' }).rows[0];
     assert.strictEqual(apres.reste, 1, 'réservation équipe reliée à l\'achat par le numéro');
     // Sans numéro : relié par le nom exact
     db2.prepare("INSERT INTO achats (cle, source, numero, nom, libelle, produit, quantite, utilise, statut, ligne_id) VALUES ('t-nc', 'ancien', 'CL9999', 'Nancy Caron', 'Parcours', 'ancien-essentiel', 1, 0, 'actif', 'L-NC')").run();
-    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', nom: 'nancy caron', personnes: '1', hors: '1' }, { cookie });
+    r = await post('/equipe/reserver', { date: m[1], produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'nancy caron', personnes: '1', hors: '1' }, { cookie });
     const nc = AC.lister(db2, { q: 'CL9999' }).rows[0];
     assert.strictEqual(nc.etape, 'reserve', 'Nancy Caron : tout réservé');
   }
@@ -557,6 +561,222 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(apres.prevu, apres.enStock - apres.aVenir);
   html = await (await fetch(base + '/equipe/inventaire', { headers: { cookie } })).text();
   assert.ok(html.includes('Inventaire des plats') && html.includes('Soupe repas végé'), 'page inventaire');
+
+  // Stations : compte par état et profondeur, NOVA de l'Immersion, fenêtre bloquante, tableau de bord
+  {
+    const ST = require('../src/stations');
+    const hier = L.addDays(L.today(), -1);
+    const ins = db2.prepare("INSERT INTO reservations (date, produit, etat, nom, personnes, source, statut) VALUES (?, ?, ?, ?, ?, 'equipe', 'confirmee')");
+    ins.run(hier, 'ankhora-decouverte', 'Calme & Régulation', 'Stat Calme', 2);
+    ins.run(hier, 'ankhora-signature', 'Calme & Régulation', 'Stat Sig', 1);
+    const imm = Number(ins.run(hier, 'ankhora-immersion', 'Calme & Régulation', 'Stat Imm', 1).lastInsertRowid);
+    const sept = ST.compter(db2, '2026-09-01', '2026-09-30');
+    assert.ok(sept.anciens['A&E'] === 24 && sept.anciens.MULTI === 12, 'anciens forfaits de septembre');
+    assert.ok(Math.abs(sept.stations.hyperbare - (12 * 0.6 + 8 + 4 + 4)) < 1e-9 && sept.stations.shungite === 24 + 8, 'carte multi 60/25/15, A&E, R&V et Détox');
+    assert.ok(sept.nonPrecise.anciens.ES4 === 4 && !sept.nonPrecise.anciens['DÉTOX'], 'Essentiel non suivi, Détox compté');
+    const c0 = ST.compter(db2, hier, hier);
+    assert.strictEqual(c0.stations.nuage, 2 + 1 + 1, 'Nuage C60 : 2 Découverte + Signature + Immersion');
+    assert.strictEqual(c0.stations.beaute, 2, 'beauté sensorielle : Signature + Immersion');
+    assert.strictEqual(c0.nonPrecise.nova, 1, 'NOVA manquantes signalées');
+    assert.deepStrictEqual(ST.novaPossibles('Calme & Régulation'), ['ionisant', 'sauna', 'shungite', 'bali', 'marche'], 'NOVA sans doublon avec la Signature');
+    html = await (await fetch(`${base}/equipe?date=${L.today()}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('nova-pop') && html.includes('Stat Imm'), 'fenêtre bloquante pour une Immersion passée sans NOVA');
+    r = await post('/equipe/stations', { id: String(imm), retour: '/equipe', nova_0_a: 'sauna', nova_0_b: 'sauna' }, { cookie });
+    assert.strictEqual(r.status, 400, 'deux fois la même station refusée');
+    r = await post('/equipe/stations', { id: String(imm), retour: '/equipe', nova_0_a: 'beaute', nova_0_b: 'sauna' }, { cookie });
+    assert.strictEqual(r.status, 400, 'station déjà dans la Signature refusée');
+    r = await post('/equipe/stations', { id: String(imm), retour: '/equipe', nova_0_a: 'sauna', nova_0_b: 'bali' }, { cookie });
+    assert.strictEqual(r.status, 303);
+    r = await post('/equipe/soins/ajouter', { date: hier, retour: 'soins', type: 'Crânio-sensoriel', duree: '45', vente: 'echange', station_remplacee: 'nuage', supplement: '120', client: 'Stat Sig' }, { cookie });
+    assert.strictEqual(r.status, 303);
+    const echg = db2.prepare("SELECT * FROM soins WHERE client = 'Stat Sig'").get();
+    assert.ok(echg.vente === 'echange' && echg.supplement === 120 && echg.reservation_id, 'soin échangé contre une station, relié à la réservation');
+    {
+      const sid = ST && db2.prepare("SELECT id FROM soins WHERE client = 'Stat Sig'").get().id;
+      r = await post('/equipe/soins/assigner-tout', { du: hier, jours: '7', ['vente_' + sid]: 'ajout', ['station_' + sid]: 'nuage', ['supp_' + sid]: '140' }, { cookie });
+      const x = db2.prepare('SELECT vente, station_remplacee, supplement FROM soins WHERE id = ?').get(sid);
+      assert.ok(x.vente === 'ajout' && x.station_remplacee === null && x.supplement === 140, 'vente sur place modifiable après coup');
+      r = await post('/equipe/soins/assigner-tout', { du: hier, jours: '7', ['vente_' + sid]: 'echange', ['station_' + sid]: 'nuage', ['supp_' + sid]: '120' }, { cookie });
+    }
+    const c1 = ST.compter(db2, hier, hier);
+    assert.ok(c1.stations.sauna === 1 && c1.stations.bali === 1 && c1.nonPrecise.nova === 0, 'NOVA comptées');
+    assert.strictEqual(c1.stations.nuage, c0.stations.nuage - 1, 'station échangée retirée du compte');
+    html = await (await fetch(`${base}/equipe?date=${L.today()}`, { headers: { cookie } })).text();
+    assert.ok(!html.includes('Stat Imm') || !html.includes('nova-pop'), 'fenêtre fermée une fois saisies');
+    // Grilles d'occupation et capacités modifiables
+    html = await (await fetch(`${base}/equipe/parcours`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Parcours · journées réservées') && html.includes('Taux d’occupation'), 'grille des parcours');
+    r = await post('/equipe/capacites', { retour: '/equipe/soins', c90: '3', c45: '5' }, { cookie });
+    assert.strictEqual(r.status, 303);
+    html = await (await fetch(`${base}/equipe/soins`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Occupation des soins') && html.includes('value="3"') && html.includes('value="5"'), 'capacité des soins modifiée');
+    r = await post('/equipe/capacites', { retour: '/equipe/soins', c90: '4', c45: '6' }, { cookie });
+    {
+      const so = db2.prepare("SELECT id FROM soins WHERE statut = 'confirme' ORDER BY id DESC LIMIT 1").get();
+      const th1 = db2.prepare('SELECT id FROM therapeutes LIMIT 1').get();
+      if (so && th1) {
+        r = await post('/equipe/soins/assigner-tout', { du: L.today(), jours: '31', ['th_' + so.id]: String(th1.id) }, { cookie });
+        assert.ok(r.status === 303 && /jours=31/.test(r.headers.get('location')), 'enregistrement groupé des thérapeutes, période gardée');
+        assert.strictEqual(db2.prepare('SELECT therapeute_id FROM soins WHERE id = ?').get(so.id).therapeute_id, th1.id);
+      }
+      html = await (await fetch(`${base}/equipe/soins?jours=31`, { headers: { cookie } })).text();
+      assert.ok(!html.includes('onchange="this.form.submit()"') && html.includes('Enregistrer les changements'), 'plus de rechargement à chaque choix');
+    }
+    // Le Sheet envoie Mensuel, Paie et Journal
+    r = await fetch(base + '/api/rapport/feuille?cle=mauvaise', { method: 'POST', body: '{}' });
+    assert.strictEqual(r.status, 403);
+    const mk = L.today().slice(0, 7).replace('-', '');
+    r = await fetch(base + '/api/rapport/feuille?cle=cle-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      maj: 'test', mensuel: [{ mois: Number(mk), libelle: 'ce mois', clients: 10, soins: 4, ventes_nettes: 5000, salaires_soins: 1500, commissions: 200, pourboires_verses: 50, total_paye: 1750 }],
+      paie: [{ mois: mk, personne: 'Mélanie', jours: 5, salaire: 2000, soins: 0, ajustement: 0, commission: 200, pourboires: 25, total: 2225 }],
+      jours: [{ date: L.today(), clients: 3, soins: 1, carbon: 200, ankhora: 900, ventes_nettes: 1234.5 }], historique: [{ mois: 202508, libelle: 'août 2025', ventes: 34, ventes_nettes: 9377.26 }, { mois: 202608, libelle: 'août 2026', ventes: 74, ventes_nettes: 12706.69 }], en_ligne: [{ mois: 202508, libelle: 'août 2025', montant: 1000, detail: 'Promo test' }, { mois: 202608, libelle: 'août 2026', montant: 2000, detail: 'Promo test' }] }) });
+    assert.strictEqual((await r.json()).ok, true, 'rapport reçu');
+    html = await (await fetch(`${base}/equipe/indicateurs`, { headers: { cookie } })).text();
+    assert.ok(html.includes('class="ak"') && html.includes('Nuage C60') && html.includes('Rentabilité et paie') && html.includes('Qui a gagné quoi') && html.includes('34 %') && html.includes('Occupation moyenne') && html.includes('Produits Carbon Living') && !html.includes('août 2025') && html.includes('août 2026') && html.includes('En ligne (promos)') && html.includes('La progression'), 'tableau de bord admin');
+    html = await (await fetch(`${base}/equipe/indicateurs?du=${L.addDays(hier, -14)}&au=${hier}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Nuage C60') && html.includes('Stations par client'), 'période au choix');
+    html = await (await fetch(`${base}/equipe/indicateurs?mois=${hier.slice(0, 7)}`, { headers: { cookie: ckMel } })).text();
+    assert.ok(html.includes('Les technologies') && !html.includes('Qui a gagné quoi') && !html.includes('nova-pop'), 'soutien : sans la paie ni la fenêtre');
+  }
+
+  // Ambassadeurs : inscription, lien, attribution par attribut de panier, points, portail, admin
+  const AM = require('../src/ambassadeurs');
+  const V2 = require('../src/ventes');
+  assert.strictEqual(V2.codeAmbassadeur([{ key: 'ambassadeur', value: 'marie7k2' }]), 'MARIE7K2', 'code lu dans le panier');
+  assert.strictEqual(V2.codeAmbassadeur([{ key: 'autre', value: 'x' }]), '', 'pas de code');
+  html = await (await fetch(base + '/ambassadeur')).text();
+  assert.ok(html.includes('Deviens ambassadeur Ankhora') && html.includes('10 %'), 'page d’inscription');
+  r = await fetch(base + '/ambassadeur', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'prenom=Am%C3%A9lie&nom=Test&courriel=amelie%40ex.com&telephone=450+555-1234&mdp=motdepasse1' });
+  assert.strictEqual(r.status, 400, 'case à cocher obligatoire');
+  r = await fetch(base + '/ambassadeur', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'prenom=Am%C3%A9lie&nom=Test&courriel=amelie%40ex.com&telephone=450+555-1234&mdp=motdepasse1&accord=1' });
+  assert.strictEqual(r.status, 303, 'inscription');
+  const ckA = r.headers.get('set-cookie').split(';')[0];
+  const amb = db2.prepare("SELECT * FROM ambassadeurs WHERE courriel = 'amelie@ex.com'").get();
+  assert.ok(/^AMELIE[A-Z0-9]{3}$/.test(amb.code), 'code ' + amb.code);
+  r = await fetch(base + '/a/' + amb.code.toLowerCase(), { redirect: 'manual' });
+  assert.strictEqual(r.headers.get('location'), 'https://ankhora.care/?amb=' + amb.code, 'lien d’affiliation');
+  assert.strictEqual(AM.parId(db2, amb.id).clics, 1, 'clic compté');
+  const vIns = db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, client, sous_total, total, statut, courriel, ambassadeur) VALUES (?, '2026-12-08T15:00:00Z', '2026-12-08', 'en ligne', ?, ?, ?, ?, ?, ?)");
+  vIns.run('AK1101', 'Julie Tremblay', 499, 573.73, 'PAID', 'julie@ex.com', amb.code);
+  vIns.run('AK1102', 'Amélie Test', 299, 343.78, 'PAID', 'amelie@ex.com', amb.code);
+  vIns.run('AK1103', 'Paul Roy', 149.95, 172.4, 'PENDING', 'paul@ex.com', amb.code);
+  vIns.run('AK1104', 'Lise Roy', 199, 228.8, 'PAID', 'lise@ex.com', null);
+  let bl = AM.bilan(db2, AM.parId(db2, amb.id));
+  assert.strictEqual(bl.gagnes, 49.9, '10 % de 499 seulement (pas soi-même, pas en attente)');
+  html = await (await fetch(base + '/ambassadeur/portail', { headers: { cookie: ckA } })).text();
+  assert.ok(html.includes('49,9') && html.includes('Julie T.') && html.includes('Votre propre achat') && html.includes('AK1102') && html.includes('/a/' + amb.code), 'portail');
+  r = await fetch(base + '/equipe/ambassadeurs/attribuer', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `commande=ak1104&code=${amb.code}` });
+  assert.strictEqual(r.status, 303);
+  r = await fetch(base + '/equipe/ambassadeurs/ajuster', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${amb.code}&points=-5&note=Correction` });
+  bl = AM.bilan(db2, AM.parId(db2, amb.id));
+  assert.strictEqual(bl.solde, 64.8, 'attribution manuelle et ajustement : ' + bl.solde);
+  r = await fetch(base + '/ambassadeur/echanger', { method: 'POST', redirect: 'manual', headers: { cookie: ckA, 'content-type': 'application/x-www-form-urlencoded' }, body: 'points=5' });
+  html = await r.text();
+  assert.ok(r.status >= 400 && (html.includes('10 points') || html.includes('pas encore ouvert')), 'minimum d’échange ou Shopify absent');
+  html = await (await fetch(base + '/equipe/ambassadeurs', { headers: { cookie } })).text();
+  assert.ok(html.includes('Le lien d’inscription') && html.includes('Amélie') && html.includes('64,8'), 'onglet ambassadeurs');
+  r = await fetch(base + '/equipe/ambassadeurs/ajuster', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: `code=${amb.code}&points=100&note=x` });
+  assert.strictEqual(r.status, 403, 'soutien ne touche pas aux points');
+  r = await fetch(base + '/equipe/ambassadeurs/modifier', { method: 'POST', redirect: 'manual', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: `id=${amb.id}&faire=mdp` });
+  const tR = (await r.text()).match(/ambassadeur\/mdp\?t=([\w-]+)/)[1];
+  r = await fetch(base + '/ambassadeur/mdp', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `t=${tR}&mdp=nouveaumdp9` });
+  assert.strictEqual(r.status, 303, 'nouveau mot de passe');
+  r = await fetch(base + '/ambassadeur/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=AMELIE%40ex.com&mdp=nouveaumdp9' });
+  assert.strictEqual(r.status, 303, 'connexion ambassadeur');
+
+  // ---------- V5 : prospects (Meta et GoHighLevel), annulations et absences, 30 jours passés ----------
+  {
+    const PR = require('../src/prospects');
+    const X = require('../src/xlsx');
+    // Export Meta : UTF-16 avec tabulations, comme le fichier de la liste VIP
+    const meta = 'id\tcreated_time\tad_id\tad_name\tcampaign_name\tform_name\tis_organic\tplatform\tfirst_name\temail\tnuméro_de_téléphone\tlead_status\tQuel état te parle?\n'
+      + 'l:111\t2026-11-22T07:57:04-05:00\tag:1\t"03 · Votre fréquence"\t"LISTE VIP"\t"FORM VIP"\tfalse\tfb\tTestA\ta@ex.com\tp:+15145550001\tcomplete\tCalme\n'
+      + 'l:222\t2026-11-21T13:38:53-05:00\tag:1\t"04 · Présence"\t"LISTE VIP"\t"FORM VIP"\tfalse\tig\tTestB\tb@ex.com\tp:+15145550002\tcomplete\t\n';
+    const buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(meta, 'utf16le')]);
+    let rows = X.lire(buf, 'leads.csv');
+    assert.strictEqual(rows[0].length, 13, 'Meta : tabulations et UTF-16 lus');
+    let map = PR.deviner(rows[0]);
+    let { prospects } = PR.preparer(rows.slice(1), rows[0], map, { source: 'meta' });
+    assert.strictEqual(prospects[0].telephone, '+15145550001', 'préfixe p: retiré');
+    assert.strictEqual(prospects[0].externe_id, '111', 'préfixe l: retiré');
+    assert.strictEqual(prospects[0].date_source, '2026-11-22');
+    assert.deepStrictEqual(prospects[0].reponses, { 'Quel état te parle?': 'Calme' }, 'question du formulaire gardée, colonnes techniques ignorées');
+    assert.strictEqual(PR.apercu(db2, prospects).nouveaux, 2);
+    for (const x of prospects) PR.enregistrer(db2, x);
+    // Export GHL : même personne retrouvée par son téléphone, notes du setter et du closer ajoutées
+    const ghl = 'Contact Id,Full Name,Phone,Email,Pipeline Stage,Assigned To,Commentaire setter,Commentaire closer,Notes,Date Created\n'
+      + 'ghl9,TestA Tremblay,(514) 555-0001,,En contact,Juliette,"Rappeler mardi, intéressée par Calme",RDV avec Valérie le 3,Appel 2 min,2026-11-23\n';
+    rows = X.lire(Buffer.from(ghl), 'ghl.csv');
+    map = PR.deviner(rows[0]);
+    ({ prospects } = PR.preparer(rows.slice(1), rows[0], map, { source: 'ghl' }));
+    assert.strictEqual(PR.apercu(db2, prospects).maj, 1, 'GHL : retrouvée par téléphone');
+    PR.enregistrer(db2, prospects[0]); PR.enregistrer(db2, prospects[0]);
+    const tous = PR.lister(db2).rows;
+    assert.strictEqual(tous.length, 2, 'aucun doublon');
+    const fa = PR.fiche(db2, tous.find((x) => x.prenom === 'TestA').id);
+    assert.strictEqual(fa.courriel, 'a@ex.com', 'une case vide n’efface rien');
+    assert.strictEqual(fa.etape, 'En contact');
+    assert.strictEqual(fa.nom, 'Tremblay');
+    assert.deepStrictEqual(fa.historique.map((h) => h.type).sort(), ['closer', 'note', 'setter'], 'notes ajoutées une seule fois');
+    html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+    assert.ok(html.includes('TestA') && html.includes('En contact (1)'), 'onglet Prospects');
+    html = await (await fetch(base + '/equipe/prospects/fiche?id=' + fa.id, { headers: { cookie } })).text();
+    assert.ok(html.includes('Rappeler mardi') && html.includes('Quel état te parle?'), 'fiche du prospect');
+    r = await post('/equipe/prospects/note', { id: String(fa.id), type: 'appel', texte: 'Laissé un message' }, { cookie });
+    assert.strictEqual(fa.note_setter, 'Rappeler mardi, intéressée par Calme', 'note du setter dans son champ');
+    r = await post('/equipe/prospects/suivi', { id: String(fa.id), etape: 'Intéressé', assigne: 'Juliette', note_setter: 'Rappeler mardi', note_closer: 'Hésite sur le prix', achat: 'Signature', prochaine_etape: 'Envoyer le lien', suivi: '1', suivi_date: '2026-12-20' }, { cookie });
+    const fs2 = PR.fiche(db2, fa.id);
+    assert.deepStrictEqual([fs2.etape, fs2.note_closer, fs2.achat, fs2.prochaine_etape, fs2.suivi, fs2.suivi_date], ['Intéressé', 'Hésite sur le prix', 'Signature', 'Envoyer le lien', 1, '2026-12-20'], 'fiche de suivi');
+    assert.strictEqual(PR.lister(db2, { suivi: true }).rows.length, 1, 'suivis à faire');
+    html = await (await fetch(base + '/equipe/prospects?suivi=1', { headers: { cookie } })).text();
+    assert.ok(html.includes('Suivis à faire (1)') && html.includes('Envoyer le lien'), 'liste des suivis');
+    // V5.1 : réponses dans une boîte à dérouler, et regroupement par réponse
+    html = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+    assert.ok(html.includes('Voir les 1 réponse') && html.includes('Réponses au questionnaire'), 'boîte des réponses');
+    html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?'), { headers: { cookie } })).text();
+    assert.ok(html.includes('Regrouper selon la réponse à') && html.includes('Calme (1)'), 'regroupement par réponse');
+    html = await (await fetch(base + '/equipe/prospects?question=' + encodeURIComponent('Quel état te parle?') + '&reponse=Calme', { headers: { cookie } })).text();
+    assert.ok(html.includes('TestA') && !html.includes('TestB'), 'filtre par réponse');
+    assert.strictEqual(PR.lister(db2, { question: 'Quel état te parle?', reponse: 'Sans réponse' }).rows.length, 1, 'sans réponse');
+    // Une question du formulaire reste une réponse même si un mot ressemble à un champ
+    const mq = PR.deviner(['Nom', 'Téléphone', 'As-tu déjà acheté un parcours?', 'Quand veux-tu qu’on t’appelle?', 'Suivi']);
+    assert.deepStrictEqual([mq.achat, mq.appels, mq.suivi_date], [undefined, undefined, 4], 'questions gardées comme réponses');
+    // « Prochaine étape » ne doit pas être prise pour l'étape du pipeline
+    const mp = PR.deviner(['Name', 'Prochaine étape', 'Pipeline Stage', 'Note setter', 'Note closer']);
+    assert.deepStrictEqual([mp.prochaine_etape, mp.etape, mp.setter, mp.closer], [1, 2, 3, 4], 'colonnes de suivi reconnues');
+    assert.strictEqual(PR.fiche(db2, fa.id).historique.length, 4, 'note ajoutée par l’équipe');
+    r = await fetch(base + '/equipe/prospects/importer', { headers: { cookie: ckMel } });
+    assert.strictEqual(r.status, 200, 'la page s’affiche');
+    r = await post('/equipe/prospects/importer', { nom: 'x.csv', donnees: '' }, { cookie: ckMel });
+    assert.strictEqual(r.status, 403, 'seul un administrateur importe');
+
+    // Annulé, Absent, Remettre
+    let dV = L.addDays(L.today(), 1);
+    while (!s.jours_ouverts.includes(L.weekday(dV))) dV = L.addDays(dV, 1);
+    dV = L.addDays(dV, 14);
+    while (!s.jours_ouverts.includes(L.weekday(dV))) dV = L.addDays(dV, 1);
+    const ra = L.reserver(db2, { date: dV, produit: 'ankhora-signature', nom: 'Va Annuler', source: 'equipe', horsCapacite: true });
+    const rb = L.reserver(db2, { date: dV, produit: 'ankhora-signature', nom: 'Ne Vient Pas', source: 'equipe', horsCapacite: true });
+    const avant = L.occupation(db2, dV);
+    html = await (await fetch(`${base}/equipe?date=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('>Annulé</button>') && html.includes('>Absent</button>'), 'deux boutons sur chaque réservation');
+    await post('/equipe/annuler', { id: String(ra.id), date: dV, motif: 'annulee' }, { cookie });
+    await post('/equipe/annuler', { id: String(rb.id), date: dV, motif: 'absent' }, { cookie });
+    assert.strictEqual(L.occupation(db2, dV), avant - 2, 'les places se libèrent');
+    html = await (await fetch(`${base}/equipe?date=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Annulées et absences') && html.includes('Ne Vient Pas'), 'visibles en bas de la journée');
+    const an = L.annulations(db2, dV, dV);
+    assert.deepStrictEqual([an.annulees, an.absents], [1, 1], 'statistiques');
+    html = await (await fetch(`${base}/equipe/annulations?du=${dV}&au=${dV}`, { headers: { cookie } })).text();
+    assert.ok(html.includes('Annulations et absences') && html.includes('Va Annuler'), 'onglet Annulations');
+    await post('/equipe/retablir', { id: String(ra.id), date: dV, passer: '1' }, { cookie });
+    assert.strictEqual(L.occupation(db2, dV), avant - 1, 'remise');
+
+    // 30 jours passés dans la bande des jours
+    html = await (await fetch(`${base}/equipe`, { headers: { cookie } })).text();
+    assert.ok(html.includes(`/equipe?date=${L.addDays(L.today(), -30)}"`), '30 jours passés visibles');
+    assert.ok(!html.includes(`/equipe?date=${L.addDays(L.today(), -31)}"`), 'pas plus de 30 jours');
+  }
 
   srv.close();
   console.log('Tous les tests passent.');
