@@ -75,10 +75,14 @@ const CHAMPS = [
 // Colonnes techniques de Meta, gardées hors des réponses
 const IGNORER = /^(ad|adset|campaign|form)_id$|^adset_name$|^is_organic$|^lead_status$/;
 
+// Une colonne qui est une question du formulaire (point d'interrogation ou titre long) reste une réponse,
+// même si un mot ressemble à un champ (« achat », « appel », « suivi »…). V5.1, 13 déc. 2026.
+const estQuestion = (h) => /\?/.test(String(h || '')) || String(h || '').trim().length > 45;
+
 function deviner(entetes) {
   const pris = new Set(); const map = {};
   for (const [k, , re] of CHAMPS) {
-    const i = entetes.findIndex((h, j) => !pris.has(j) && re.test(plat(h)));
+    const i = entetes.findIndex((h, j) => !pris.has(j) && !estQuestion(h) && re.test(plat(h)));
     if (i >= 0) { map[k] = i; pris.add(i); }
   }
   return map;
@@ -184,20 +188,34 @@ function apercu(db, prospects) {
   return { nouveaux, maj, doublons, notes: prospects.reduce((t, p) => t + p.histo.length, 0) };
 }
 
-function lister(db, { q = '', etape = '', suivi = false } = {}) {
+function lister(db, { q = '', etape = '', suivi = false, question = '', reponse = '' } = {}) {
   let rows = db.prepare(`SELECT p.*, (SELECT texte FROM prospect_historique h WHERE h.prospect_id = p.id ORDER BY COALESCE(h.date, h.cree_le) DESC, h.id DESC LIMIT 1) AS derniere_note,
     (SELECT COUNT(*) FROM prospect_historique h WHERE h.prospect_id = p.id) AS n_notes
     FROM prospects p ORDER BY COALESCE(p.date_source, p.cree_le) DESC, p.id DESC`).all();
   const etapes = {};
   for (const r of rows) { const e = r.etape || 'Sans étape'; etapes[e] = (etapes[e] || 0) + 1; }
   const aSuivre = rows.filter((r) => r.suivi).length;
+  // Réponses au formulaire de chaque prospect, et la liste des questions (pour regrouper et prioriser les appels)
+  const questions = {};
+  for (const r of rows) {
+    r.rep = r.reponses ? JSON.parse(r.reponses) : {};
+    for (const k of Object.keys(r.rep)) questions[k] = (questions[k] || 0) + 1;
+  }
   if (etape) rows = rows.filter((r) => (r.etape || 'Sans étape') === etape);
   if (suivi) rows = rows.filter((r) => r.suivi).sort((a, b) => String(a.suivi_date || '9999').localeCompare(String(b.suivi_date || '9999')));
   if (q) {
     const t = plat(q); const tel = chiffres(q);
     rows = rows.filter((r) => plat(`${r.prenom} ${r.nom} ${r.courriel} ${r.campagne} ${r.assigne}`).includes(t) || (tel.length >= 4 && chiffres(r.telephone).includes(tel)));
   }
-  return { rows, etapes, aSuivre, total: Object.values(etapes).reduce((a, b) => a + b, 0) };
+  let groupes = null;
+  if (question && questions[question]) {
+    groupes = {};
+    for (const r of rows) { const v = String(r.rep[question] || 'Sans réponse'); groupes[v] = (groupes[v] || 0) + 1; }
+    // Filtrer : seulement ceux qui ont donné cette réponse (ex. team building ou perso, l'offre voulue)
+    if (reponse) rows = rows.filter((r) => String(r.rep[question] || 'Sans réponse') === reponse);
+    rows = rows.slice().sort((a, b) => String(a.rep[question] || '\uffff').localeCompare(String(b.rep[question] || '\uffff'), 'fr'));
+  }
+  return { rows, etapes, aSuivre, questions, groupes, total: Object.values(etapes).reduce((a, b) => a + b, 0) };
 }
 
 function fiche(db, id) {

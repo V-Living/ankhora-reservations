@@ -202,22 +202,35 @@ function createApp(db) {
   // ---------- Prospects (listes Meta et GoHighLevel) ----------
   const importsP = new Map();
   const pillP = (src) => `<span class="pill">${esc(PR.SOURCES[src] || src)}</span>`;
-  function pageProspects(q, etape, ok, suivi) {
-    const { rows, etapes, aSuivre, total } = PR.lister(db, { q, etape, suivi });
-    const lienE = (e) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(e ? { etape: e } : {}) })}`;
+  function pageProspects(q, etape, ok, suivi, question, reponse) {
+    const { rows, etapes, aSuivre, total, questions, groupes } = PR.lister(db, { q, etape, suivi, question, reponse });
+    const lienR = (v) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(etape ? { etape } : {}), question, ...(v ? { reponse: v } : {}) })}`;
+    const lienE = (e) => `/equipe/prospects?${new URLSearchParams({ ...(q ? { q } : {}), ...(e ? { etape: e } : {}), ...(question ? { question } : {}) })}`;
+    const qs = Object.keys(questions);
+    // V5.1 : toutes les réponses au questionnaire, dans une boîte à dérouler
+    const boite = (r) => {
+      const ks = Object.keys(r.rep);
+      if (!ks.length) return '<span class="muted">—</span>';
+      return `<details class="rep"><summary>Voir les ${ks.length} réponse${ks.length > 1 ? 's' : ''}</summary><dl>${ks.map((k) => `<dt>${esc(k)}</dt><dd>${esc(r.rep[k])}</dd>`).join('')}</dl></details>`;
+    };
     const auj = L.today();
     return page('Prospects', `<p class="lbl">Ventes</p><h1>Prospects</h1>
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
       <p class="muted">Les personnes inscrites par les pubs Meta et suivies par les setters et les closers. ${total} au total.</p>
       <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q)}" placeholder="Nom, téléphone, courriel, campagne"></div>${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<button class="btn btn--line">Chercher</button> <a class="btn btn--line" href="/equipe/prospects/importer">Importer un fichier</a></form>
+      <style>.rep summary{cursor:pointer;color:#B07A55;font-weight:600;white-space:nowrap}.rep dl{margin:8px 0 0;min-width:260px;max-width:420px}.rep dt{font-size:12px;color:#7A716A;margin-top:8px}.rep dd{margin:2px 0 0}</style>
+      ${qs.length ? `<form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">${q ? `<input type="hidden" name="q" value="${esc(q)}">` : ''}${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<div style="flex:1;min-width:260px"><label>Regrouper selon la réponse à</label><select name="question" onchange="this.form.submit()"><option value="">— aucune question —</option>${qs.map((k) => `<option value="${esc(k)}"${k === question ? ' selected' : ''}>${esc(k)} (${questions[k]})</option>`).join('')}</select></div><noscript><button class="btn btn--line">Regrouper</button></noscript></form>` : ''}
+      ${groupes ? `<p><span class="muted">Réponses à « ${esc(question)} » :</span> <a class="pill ${reponse ? '' : 'pill--e'}" href="${lienR('')}">Toutes</a> ${Object.entries(groupes).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<a class="pill ${v === reponse ? 'pill--e' : ''}" href="${lienR(v)}">${esc(v)} (${n})</a>`).join(' ')}</p>` : ''}
       <p><a class="pill ${suivi ? 'pill--e' : ''}" href="/equipe/prospects?suivi=1"><b>Suivis à faire (${aSuivre})</b></a> <a class="pill ${etape || suivi ? '' : 'pill--e'}" href="${lienE('')}">Toutes (${total})</a> ${Object.entries(etapes).map(([e, n]) => `<a class="pill ${e === etape ? 'pill--e' : ''}" href="${lienE(e)}">${esc(e)} (${n})</a>`).join(' ')}</p>
-      ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Personne</th><th>Étape</th><th>Prochaine étape</th><th>Source</th><th>Entrée</th><th>Dernière note</th></tr></thead><tbody>
+      ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Personne</th>${groupes ? `<th>${esc(question)}</th>` : ''}<th>Étape</th><th>Prochaine étape</th><th>Source</th><th>Entrée</th><th>Dernière note</th><th>Réponses au questionnaire</th></tr></thead><tbody>
         ${rows.map((r) => `<tr><td><a href="/equipe/prospects/fiche?id=${r.id}"><b>${esc([r.prenom, r.nom].filter(Boolean).join(' ') || '—')}</b></a><br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
+          ${groupes ? `<td><b>${esc(r.rep[question] || '—')}</b></td>` : ''}
           <td>${esc(r.etape || '—')}${r.assigne ? `<br><span class="muted">${esc(r.assigne)}</span>` : ''}</td>
           <td>${esc(r.prochaine_etape || '—')}${r.suivi ? `<br><span class="pill ${r.suivi_date && r.suivi_date <= auj ? 'pill--e' : ''}">Suivi ${r.suivi_date ? esc(r.suivi_date) : 'à faire'}</span>` : ''}${r.achat ? `<br><span class="muted">Achat : ${esc(r.achat)}</span>` : ''}</td>
           <td>${pillP(r.source)}${r.campagne ? `<br><span class="muted">${esc(r.campagne)}</span>` : ''}</td>
           <td>${esc(r.date_source || r.cree_le.slice(0, 10))}</td>
-          <td>${r.derniere_note ? esc(r.derniere_note.slice(0, 120)) + (r.derniere_note.length > 120 ? '…' : '') : '<span class="muted">—</span>'}${r.n_notes > 1 ? `<br><span class="muted">${r.n_notes} notes</span>` : ''}</td></tr>`).join('')}
+          <td>${r.derniere_note ? esc(r.derniere_note.slice(0, 120)) + (r.derniere_note.length > 120 ? '…' : '') : '<span class="muted">—</span>'}${r.n_notes > 1 ? `<br><span class="muted">${r.n_notes} notes</span>` : ''}</td>
+          <td>${boite(r)}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun prospect pour l’instant. Importez la liste de GoHighLevel ou d’une pub Meta.</p>'}`, { equipe: true });
   }
   function pageFicheProspect(id, ok) {
@@ -2338,7 +2351,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           await synchroniser();
           return redirect(res, '/equipe/achats?ok=' + encodeURIComponent('Synchronisation terminée.'));
         }
-        if (p === '/equipe/prospects') return send(res, 200, pageProspects((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('ok'), url.searchParams.get('suivi') === '1'));
+        if (p === '/equipe/prospects') return send(res, 200, pageProspects((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('ok'), url.searchParams.get('suivi') === '1', url.searchParams.get('question') || '', url.searchParams.get('reponse') || ''));
         if (p === '/equipe/prospects/fiche') return send(res, 200, pageFicheProspect(Number(url.searchParams.get('id')), url.searchParams.get('ok')));
         if (p === '/equipe/prospects/note' && req.method === 'POST') {
           const f = req._f; PR.ajouterNote(db, Number(f.id), { type: f.type, texte: f.texte, auteur: res._moi.nom });
