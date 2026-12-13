@@ -65,16 +65,17 @@ function inscrire(db, f) {
 
 function parId(db, id) { return db.prepare('SELECT * FROM ambassadeurs WHERE id = ?').get(id); }
 function parCode(db, code) { return db.prepare('SELECT * FROM ambassadeurs WHERE code = ? COLLATE NOCASE').get(String(code || '').trim()); }
+function parCourriel(db, courriel) { return db.prepare('SELECT * FROM ambassadeurs WHERE courriel = ? AND actif = 1').get(norm(courriel)); }
 function connecter(db, courriel, mdp) {
   const a = db.prepare('SELECT * FROM ambassadeurs WHERE courriel = ? AND actif = 1').get(norm(courriel));
   if (!a || !verifier(mdp, a.hash)) return null;
   db.prepare("UPDATE ambassadeurs SET derniere_connexion = datetime('now') WHERE id = ?").run(a.id);
   return a;
 }
-/** Lien pour choisir un nouveau mot de passe (donné par l'équipe), valable 7 jours */
-function lienReinit(db, id) {
+/** Lien pour choisir un nouveau mot de passe : 7 jours quand l'équipe le donne, 24 h quand l'ambassadeur le demande lui-même */
+function lienReinit(db, id, heures = 168) {
   const t = crypto.randomBytes(24).toString('base64url');
-  db.prepare('UPDATE ambassadeurs SET reinit = ?, reinit_exp = ? WHERE id = ?').run(sha(t), Date.now() + 7 * 24 * 3600e3, id);
+  db.prepare('UPDATE ambassadeurs SET reinit = ?, reinit_exp = ? WHERE id = ?').run(sha(t), Date.now() + heures * 3600e3, id);
   return t;
 }
 function parReinit(db, t) {
@@ -155,4 +156,4 @@ function liste(db, taux = TAUX_DEFAUT) {
   return db.prepare('SELECT * FROM ambassadeurs ORDER BY actif DESC, cree_le DESC').all().map((a) => ({ ...a, b: bilan(db, a, taux) }));
 }
 
-module.exports = { init, inscrire, parId, parCode, connecter, lienReinit, parReinit, definirMdp, activer, clic, ventes, mesCommandes, echanges, bilan, ajuster, attribuer, echanger, liste, TAUX_DEFAUT, MIN_ECHANGE };
+module.exports = { init, inscrire, parId, parCode, parCourriel, connecter, lienReinit, parReinit, definirMdp, activer, clic, ventes, mesCommandes, echanges, bilan, ajuster, attribuer, echanger, liste, TAUX_DEFAUT, MIN_ECHANGE };

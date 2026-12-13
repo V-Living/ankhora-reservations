@@ -80,13 +80,54 @@ async function essaiModele(sujet, html) {
   await evenement('Ankhora · Confirmation de réservation', EQUIPE, { reservation_id: 0, sujet: '[Essai] ' + sujet, corps_html: html, prenom: 'Essai' });
 }
 
-/** Ambassadeurs : avis à l'équipe et événement de bienvenue (pour un flow Klaviyo, si on en crée un) */
+/** Courriel d'ambassadeur, mis en page comme les confirmations (signé L'équipe Ankhora) */
+function bouton(lien, texte) {
+  return `<p style="margin:22px 0"><a href="${lien}" style="display:inline-block;background:#1A1714;color:#ECE4D7;text-decoration:none;padding:13px 26px;border-radius:10px;font-weight:600;letter-spacing:.04em">${texte}</a></p>`;
+}
+function courrielBienvenue(a, lienPortail, lienAffiliation) {
+  const C = require('./courriels');
+  const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const sujet = 'Bienvenue parmi les ambassadeurs d’Ankhora';
+  const corps = `<p style="margin:0 0 12px">Bonjour ${e(a.prenom)},</p>
+<p style="margin:0 0 12px">Merci de faire rayonner Ankhora. Ton espace ambassadeur est prêt.</p>
+<p style="margin:26px 0 8px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#C57B4E;font-weight:600">Ton lien à partager</p>
+<p style="margin:0 0 12px;font-size:18px"><a href="${e(lienAffiliation)}" style="color:#1A1714">${e(lienAffiliation)}</a></p>
+<p style="margin:0 0 12px">Ton code : <b>${e(a.code)}</b></p>
+<p style="margin:0 0 12px">Chaque fois qu’une personne achète par ton lien, 10 % de son achat devient des points pour ton prochain reset. Un point vaut un dollar. Dès 10 points, tu les échanges contre un rabais dans ton espace.</p>
+${bouton(e(lienPortail), 'Ouvrir mon espace')}
+<p style="margin:0 0 12px">Pour y entrer, utilise ton courriel et le mot de passe choisi à l’inscription. Tu l’as oublié ? Sur la page de connexion, clique sur « Mot de passe oublié ».</p>
+<p style="margin:0 0 12px">Tes points sont valables sur nos parcours, nos soins nocturnes et Momentum. Les soins de bio-optimisation, offerts en supplément, ne sont pas inclus.</p>
+<p style="margin:22px 0 12px">À très bientôt,<br>L’équipe Ankhora</p>`;
+  return { sujet, html: C.page(sujet, corps) };
+}
+function courrielOubli(a, lien) {
+  const C = require('./courriels');
+  const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const sujet = 'Ton nouveau mot de passe ambassadeur';
+  const corps = `<p style="margin:0 0 12px">Bonjour ${e(a.prenom)},</p>
+<p style="margin:0 0 12px">Tu as demandé à choisir un nouveau mot de passe pour ton espace ambassadeur. Ce lien est valable 24 heures.</p>
+${bouton(e(lien), 'Choisir mon mot de passe')}
+<p style="margin:0 0 12px">Ce n’est pas toi ? Ignore ce courriel : ton mot de passe actuel reste le même.</p>
+<p style="margin:22px 0 12px">L’équipe Ankhora</p>`;
+  return { sujet, html: C.page(sujet, corps) };
+}
+/** Envoi par le même canal Klaviyo que les confirmations de réservation */
+async function envoyer(courriel, cle, c) {
+  await evenement('Ankhora · Confirmation de réservation', courriel, { reservation_id: cle, sujet: c.sujet, corps_html: c.html });
+}
+async function oubliAmbassadeur(a, lien) {
+  if (!configure()) return;
+  try { await envoyer(a.courriel, 'amb-mdp-' + a.id, courrielOubli(a, lien)); } catch (e) { console.error('Avis Klaviyo :', e.message); }
+}
+
+/** Ambassadeurs : avis à l'équipe, événement de bienvenue (pour les listes Klaviyo) et courriel de bienvenue */
 async function nouvelAmbassadeur(a, lienPortail, lienAffiliation) {
   if (!configure()) return;
   const props = { reservation_id: 'amb' + a.id, prenom: a.prenom, nom: a.nom, nom_complet: `${a.prenom} ${a.nom}`, courriel: a.courriel,
     telephone: a.telephone || '', code: a.code, lien_portail: lienPortail, lien_affiliation: lienAffiliation, lien: `${BASE}/equipe/ambassadeurs` };
   try { await evenement('Ankhora · Nouvel ambassadeur', EQUIPE, props); } catch (e) { console.error('Avis Klaviyo :', e.message); }
   try { await evenement('Ankhora · Bienvenue ambassadeur', a.courriel, props); } catch (e) { console.error('Avis Klaviyo :', e.message); }
+  try { await envoyer(a.courriel, 'amb-bienvenue-' + a.id, courrielBienvenue(a, lienPortail, lienAffiliation)); } catch (e) { console.error('Avis Klaviyo :', e.message); }
 }
 
-module.exports = { nouvelAmbassadeur, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };
+module.exports = { nouvelAmbassadeur, oubliAmbassadeur, courrielBienvenue, courrielOubli, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };
