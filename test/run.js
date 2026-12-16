@@ -540,6 +540,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   {
     const form = (o) => ({ method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o).toString() });
     let h = await (await fetch(base + '/equipe')).text();
+    assert.ok(h.includes('class="logo" src="') && !h.includes('<b>Ankhora</b>'), 'le logo, jamais le mot Ankhora écrit (Valérie, 16 déc.)');
     assert.ok(h.includes('name="identifiant"') && h.includes('autocomplete="off"') && h.includes('href="/equipe/oubli"'), 'connexion : case non remplie par Chrome et lien oublié');
     r = await fetch(base + '/equipe/connexion', form({ identifiant: '150, Chemin Foster', motdepasse: 'secret' }));
     assert.strictEqual(r.status, 303, 'une adresse remplie par Chrome est ignorée');
