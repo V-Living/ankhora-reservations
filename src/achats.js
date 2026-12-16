@@ -76,13 +76,15 @@ function trouver(db, num, ident, sansIdent, { achatId = null } = {}) {
   const cartes = rows.filter((r) => r.produit === 'carte-cadeau');
   rows = rows.filter((r) => r.produit !== 'carte-cadeau');
   if (!rows.length) return { name: n, source: 'achats', carte: true, nom: (cartes[0] || {}).nom || 'Client', email: '', telephone: '', lignes: [], credit: cartes.reduce((t, r) => t + (r.montant || 0), 0) };
-  const valides = rows.filter((r) => r.statut === 'actif' && !(r.echeance && r.echeance < auj));
+  const CL = require('./clients');
+  const valides = rows.filter((r) => r.statut === 'actif' && !(CL.echeance(r) && CL.echeance(r) < auj));
   const r0 = rows.find((r) => r.nom) || rows[0];
   return {
     name: n, source: 'achats', email: (rows.find((r) => r.courriel) || {}).courriel || '', nom: r0.nom || 'Client', telephone: (rows.find((r) => r.telephone) || {}).telephone || '',
     statusPageUrl: '', echu: rows.length > 0 && !valides.length,
     credit: rows.filter((r) => !valides.includes(r) && r.statut !== 'annule').reduce((t, r) => t + (r.montant || 0), 0),
-    lignes: valides.map((r) => ({ id: r.ligne_id, handle: r.handle || r.produit, titre: r.libelle || 'Parcours', variante: r.variante || r.etat || 'Default Title', quantite: Math.max(0, r.quantite - r.utilise), echeance: r.echeance || null })),
+    // V6.2 : Momentum (stations) et Living (Signatures et Explorations) deviennent des lignes par profondeur
+    lignes: valides.flatMap((r) => CL.lignes(db, r) || [{ id: r.ligne_id, handle: r.handle || r.produit, titre: r.libelle || 'Parcours', variante: r.variante || r.etat || 'Default Title', quantite: Math.max(0, r.quantite - r.utilise), echeance: r.echeance || null }]),
   };
 }
 
@@ -94,7 +96,8 @@ function trouver(db, num, ident, sansIdent, { achatId = null } = {}) {
 function lier(db) {
   const libres = db.prepare(`SELECT id, nom, commande, date FROM reservations WHERE statut = 'confirmee' AND ligne_id IS NULL`).all();
   if (!libres.length) return 0;
-  const achats = db.prepare(`SELECT * FROM achats WHERE statut = 'actif' AND produit <> 'carte-cadeau' AND ligne_id IS NOT NULL ORDER BY id`).all();
+  // V6.2 : Momentum et Living ne se relient pas ici (stations et visites se poinçonnent dans l'onglet Clients)
+  const achats = db.prepare(`SELECT * FROM achats WHERE statut = 'actif' AND produit <> 'carte-cadeau' AND ligne_id IS NOT NULL ORDER BY id`).all().filter((a) => !['momentum', 'living'].includes(require('./clients').genre(a)));
   const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`); // une absence compte comme une visite faite (V5)
   const maj = db.prepare('UPDATE reservations SET ligne_id = ? WHERE id = ? AND ligne_id IS NULL');
   const num = (x) => String(x || '').replace(/^#/, '').trim().toUpperCase();
@@ -113,7 +116,16 @@ function lier(db) {
 function avecReservations(db, rows) {
   const q = db.prepare(`SELECT id, date, personnes FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent') ORDER BY date`);
   const auj = L.today();
+  const CL = require('./clients');
   return rows.map((r) => {
+    // V6.2 : Momentum et Living se comptent en stations ou en visites restantes
+    const so = ['momentum', 'living'].includes(CL.genre(r)) ? CL.solde(db, r) : null;
+    if (so) {
+      const ech = CL.echeance(r);
+      const echu = r.statut === 'actif' && ech && ech < auj;
+      return { ...r, echeance: ech, reservations: so.reservations.map((x) => ({ id: x.id, date: x.date, personnes: x.personnes })), reste: so.reste, solde: so,
+        etape: r.statut !== 'actif' ? r.statut : echu ? 'expire' : so.reste > 0 ? 'a_reserver' : 'reserve' };
+    }
     const res = q.all(r.ligne_id);
     // Une réservation pour 2 personnes utilise 2 parcours d'un achat « 2x »
     const places = res.reduce((t, x) => t + Math.max(1, Number(x.personnes) || 1), 0);

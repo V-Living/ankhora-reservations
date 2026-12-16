@@ -84,8 +84,14 @@ async function essaiModele(sujet, html) {
 function bouton(lien, texte) {
   return `<p style="margin:22px 0"><a href="${lien}" style="display:inline-block;background:#1A1714;color:#ECE4D7;text-decoration:none;padding:13px 26px;border-radius:10px;font-weight:600;letter-spacing:.04em">${texte}</a></p>`;
 }
+// V6.2 : la base, pour prendre les textes modifiés dans l'onglet Courriels
+let DB = null;
+function utiliserDb(db) { DB = db; }
+const texteModifie = (cle, v) => { try { return DB ? require('./courriels').special(DB, cle, v) : null; } catch (e) { console.error('Courriel :', e.message); return null; } };
 function courrielBienvenue(a, lienPortail, lienAffiliation) {
   const C = require('./courriels');
+  const t = texteModifie('amb_bienvenue', { prenom: a.prenom || '', code: a.code || '', lien_partage: lienAffiliation, lien_portail: lienPortail });
+  if (t) return t;
   const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const sujet = 'Bienvenue parmi les ambassadeurs d’Ankhora';
   const corps = `<p style="margin:0 0 12px">Bonjour ${e(a.prenom)},</p>
@@ -102,6 +108,8 @@ ${bouton(e(lienPortail), 'Ouvrir mon espace')}
 }
 function courrielOubli(a, lien) {
   const C = require('./courriels');
+  const t = texteModifie('amb_oubli', { prenom: a.prenom || '', lien });
+  if (t) return t;
   const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const sujet = 'Ton nouveau mot de passe ambassadeur';
   const corps = `<p style="margin:0 0 12px">Bonjour ${e(a.prenom)},</p>
@@ -120,6 +128,42 @@ async function oubliAmbassadeur(a, lien) {
   try { await envoyer(a.courriel, 'amb-mdp-' + a.id, courrielOubli(a, lien)); } catch (e) { console.error('Avis Klaviyo :', e.message); }
 }
 
+/** V6.1 : mot de passe oublié de l'équipe (administratrice ou membre) */
+function courrielOubliEquipe(nom, lien, duree = 'une heure') {
+  const C = require('./courriels');
+  const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const sujet = 'Ton nouveau mot de passe · Espace équipe Ankhora';
+  const corps = `<p style="margin:0 0 12px">Bonjour ${e(nom)},</p>
+<p style="margin:0 0 12px">Tu as demandé à choisir un nouveau mot de passe pour l’espace équipe du tableau de réservation. Ce lien est valable ${e(duree)}.</p>
+${bouton(e(lien), 'Choisir mon mot de passe')}
+<p style="margin:0 0 12px">Ce n’est pas toi ? Ignore ce courriel : ton mot de passe actuel reste le même.</p>
+<p style="margin:22px 0 12px">L’équipe Ankhora</p>`;
+  return { sujet, html: C.page(sujet, corps) };
+}
+async function oubliEquipe(courriel, nom, lien, duree) {
+  if (!configure()) return false;
+  try { await envoyer(courriel, 'equipe-mdp-' + Date.now(), courrielOubliEquipe(nom, lien, duree)); return true; } catch (e) { console.error('Avis Klaviyo :', e.message); return false; }
+}
+
+/** V6.2 : lien pour créer son compte Mon espace ou choisir un nouveau mot de passe (vouvoiement, comme le site) */
+function courrielAccesClient(lien) {
+  const C = require('./courriels');
+  const t = texteModifie('client_acces', { lien });
+  if (t) return t;
+  const e = (x) => String(x == null ? '' : x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const sujet = 'Votre espace Ankhora';
+  const corps = `<p style="margin:0 0 12px">Bonjour,</p>
+<p style="margin:0 0 12px">Voici votre lien pour choisir votre mot de passe et entrer dans votre espace Ankhora. Vous y verrez vos forfaits, ce qu’il vous reste à vivre et vos prochaines visites. Ce lien est valable 24 heures.</p>
+${bouton(e(lien), 'Choisir mon mot de passe')}
+<p style="margin:0 0 12px">Vous n’avez rien demandé ? Ignorez ce courriel : rien ne change.</p>
+<p style="margin:22px 0 12px">L’équipe Ankhora</p>`;
+  return { sujet, html: C.page(sujet, corps) };
+}
+async function accesClient(courriel, lien) {
+  if (!configure()) return false;
+  try { await envoyer(courriel, 'client-acces-' + Date.now(), courrielAccesClient(lien)); return true; } catch (e) { console.error('Avis Klaviyo :', e.message); return false; }
+}
+
 /** Ambassadeurs : avis à l'équipe, événement de bienvenue (pour les listes Klaviyo) et courriel de bienvenue */
 async function nouvelAmbassadeur(a, lienPortail, lienAffiliation) {
   if (!configure()) return;
@@ -130,4 +174,4 @@ async function nouvelAmbassadeur(a, lienPortail, lienAffiliation) {
   try { await envoyer(a.courriel, 'amb-bienvenue-' + a.id, courrielBienvenue(a, lienPortail, lienAffiliation)); } catch (e) { console.error('Avis Klaviyo :', e.message); }
 }
 
-module.exports = { nouvelAmbassadeur, oubliAmbassadeur, courrielBienvenue, courrielOubli, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };
+module.exports = { utiliserDb, accesClient, courrielAccesClient, oubliEquipe, courrielOubliEquipe, nouvelAmbassadeur, oubliAmbassadeur, courrielBienvenue, courrielOubli, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };

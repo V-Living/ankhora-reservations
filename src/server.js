@@ -16,6 +16,7 @@ const C = require('./courriels');
 const INV = require('./inventaire');
 const AM = require('./ambassadeurs');
 const AC = require('./achats');
+const CL = require('./clients');
 const X = require('./xlsx');
 const ST = require('./stations');
 const PR = require('./prospects');
@@ -38,6 +39,7 @@ function createApp(db) {
   AU.init(db);
   V.init(db);
   C.init(db);
+  A.utiliserDb(db);
   INV.init(db);
   ST.init(db);
   AM.init(db);
@@ -223,7 +225,7 @@ function createApp(db) {
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
       <p class="muted">Les personnes inscrites par les pubs Meta et suivies par les setters et les closers. ${total} au total.</p>
       <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q)}" placeholder="Nom, téléphone, courriel, ou un mot dans les notes"></div>${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<button class="btn btn--line">Chercher</button> <a class="btn btn--line" href="/equipe/prospects/importer">Importer un fichier</a></form>
-      <style>.reprow td{background:#F6F1EA;border-top:0;padding:6px 16px 20px}.reprow .note{background:#fff;border:1px solid #E4DACB;border-radius:10px;padding:12px 14px;margin:0 0 8px}.reprow .q{font-size:12px;color:#7A716A;line-height:1.4}.reprow .a{margin-top:4px;font-size:15px;line-height:1.55;white-space:pre-wrap;word-break:break-word}.repgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px 16px;margin-top:4px}.repq{border:1px dashed #E4DACB;border-radius:10px;padding:8px 12px}.repq .a{font-size:14px;font-weight:600}</style>
+      <style>.eq tbody tr.reprow>td,.eq tbody tr.reprow:hover>td{background:#F6F1EA;color:#1A1714;border-top:0;padding:6px 16px 20px}.reprow .note{background:#fff;border:1px solid #E4DACB;border-radius:10px;padding:12px 14px;margin:0 0 8px}.reprow .q{font-size:12px;color:#5E554E;line-height:1.4}.reprow .a{margin-top:4px;font-size:15px;line-height:1.55;color:#1A1714;white-space:pre-wrap;word-break:break-word}.eq .reprow .muted{color:#5E554E}.repgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px 16px;margin-top:4px}.repq{border:1px dashed #C9BBA8;border-radius:10px;padding:8px 12px;background:#fff}.repq .a{font-size:14px;font-weight:600;color:#1A1714}</style>
       ${qs.length ? `<form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">${q ? `<input type="hidden" name="q" value="${esc(q)}">` : ''}${etape ? `<input type="hidden" name="etape" value="${esc(etape)}">` : ''}<div style="flex:1;min-width:260px"><label>Regrouper selon la réponse à</label><select name="question" onchange="this.form.submit()"><option value="">— aucune question —</option>${qs.map((k) => `<option value="${esc(k)}"${k === question ? ' selected' : ''}>${esc(k)} (${questions[k]})</option>`).join('')}</select></div><noscript><button class="btn btn--line">Regrouper</button></noscript></form>` : ''}
       ${groupes ? `<p><span class="muted">Réponses à « ${esc(question)} » :</span> <a class="pill ${reponse ? '' : 'pill--e'}" href="${lienR('')}">Toutes</a> ${Object.entries(groupes).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<a class="pill ${v === reponse ? 'pill--e' : ''}" href="${lienR(v)}">${esc(v)} (${n})</a>`).join(' ')}</p>` : ''}
       ${qs.length ? `<p><a class="pill" href="${lienRep(voirRep ? '' : '1')}">${voirRep ? 'Masquer les réponses au questionnaire' : 'Afficher aussi les réponses au questionnaire'}</a></p>` : ''}
@@ -238,6 +240,15 @@ function createApp(db) {
           </tr>${ligneNotes(r)}`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun prospect pour l’instant. Importez la liste de GoHighLevel ou d’une pub Meta.</p>'}`, { equipe: true });
   }
+  // V6.2 (Valérie, 14 déc. 2026) : la personne assignée se choisit dans un menu, avec « Autre » pour écrire un autre nom
+  const ASSIGNES = ['Mélanie', 'Valérie', 'Juliette'];
+  function choixAssigne(actuel) {
+    const v = String(actuel || '').trim();
+    const ancien = v && !ASSIGNES.includes(v);
+    return `<select name="assigne_choix" id="assigne_choix" onchange="var o=document.getElementById('assigne_autre_b');o.style.display=this.value==='__autre'?'':'none';if(this.value==='__autre')document.getElementById('assigne_autre').focus()">
+      <option value="">— Personne —</option>${ASSIGNES.map((n) => `<option value="${esc(n)}"${n === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}${ancien ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ''}<option value="__autre">Autre…</option></select>
+      <div id="assigne_autre_b" style="display:none;margin-top:8px"><input name="assigne_autre" id="assigne_autre" maxlength="60" placeholder="Écrire le nom"></div>`;
+  }
   function pageFicheProspect(id, ok) {
     const p = PR.fiche(db, id);
     if (!p) return page('Prospect', '<h1>Prospect introuvable</h1><p><a href="/equipe/prospects">← Prospects</a></p>', { equipe: true });
@@ -247,7 +258,7 @@ function createApp(db) {
       <div class="card"><dl class="dl">${champ('Téléphone', p.telephone)}${champ('Courriel', p.courriel)}${champ('Étape', p.etape)}${champ('Statut', p.statut)}${champ('Assigné à', p.assigne)}${champ('Entrée le', p.date_source)}${champ('Dernière activité', p.derniere_activite)}${champ('Campagne', p.campagne)}${champ('Publicité', p.publicite)}${champ('Formulaire', p.formulaire)}${champ('Plateforme', p.plateforme)}${champ('Étiquettes', p.tags)}</dl></div>
       <h2>Suivi</h2>
       <form method="post" action="/equipe/prospects/suivi" class="card"><input type="hidden" name="id" value="${p.id}">
-        <div class="row2"><div><label>Étape</label><input name="etape" value="${esc(p.etape || '')}" placeholder="Ex. : En contact"></div><div><label>Assigné à</label><input name="assigne" value="${esc(p.assigne || '')}"></div></div>
+        <div class="row2"><div><label>Étape</label><input name="etape" value="${esc(p.etape || '')}" placeholder="Ex. : En contact"></div><div><label>Assigné à</label>${choixAssigne(p.assigne)}</div></div>
         <label>Note du setter</label><textarea name="note_setter" rows="3">${esc(p.note_setter || '')}</textarea>
         <label>Note du closer</label><textarea name="note_closer" rows="3">${esc(p.note_closer || '')}</textarea>
         <label>Ce qu’elle a acheté</label><input name="achat" value="${esc(p.achat || '')}" placeholder="Ex. : Signature, Quatre saisons, rien encore">
@@ -412,17 +423,18 @@ function createApp(db) {
     return page(confirme ? 'C’est confirmé' : 'Votre parcours', `
       ${msg ? `<p class="ok">${msg}</p>` : ''}
       ${items || `<p class="card">Cette commande ne contient pas de parcours à réserver en ligne. Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p>`}
-      ${confirme ? `<div class="card"><p class="lbl">Avant votre visite</p><p>Vous recevrez un rappel quelques jours avant votre venue. Pour déplacer votre date, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelez-nous au <a href="tel:+14503240369">${PHONE}</a>, au moins 72 heures à l’avance.</p></div>` : ''}`,
+      ${confirme ? `<div class="card"><p class="lbl">Avant votre visite</p><p>Vous recevrez un rappel quelques jours avant votre venue. Pour déplacer votre date, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelez-nous au <a href="tel:+14503240369">${PHONE}</a>, au moins 72 heures à l’avance.</p></div>` : ''}
+      <p class="muted" style="margin-top:18px">Tous vos forfaits et vos visites, au même endroit : <a href="/mon-espace">Mon espace</a>.</p>`,
     { hero, etape: confirme ? 4 : 1 });
   }
 
   // Combien de personnes pour cette date (quand l'achat compte plusieurs parcours) : 1 par défaut
-  const nbPers = (x, v) => Math.min(Math.max(1, x.reste), Math.max(1, Number(v) || 1));
+  const nbPers = (x, v) => (x.l.perso ? 1 : Math.min(Math.max(1, x.reste), Math.max(1, Number(v) || 1)));
   function choixPersonnes(x, val) {
-    if (x.reste < 2) return '';
+    if (x.reste < 2 || x.l.perso) return '';
     return `<p class="lbl" id="lbl-pers">Pour combien de personnes, à cette date ?</p><fieldset class="card cl-etats" aria-labelledby="lbl-pers">
       ${Array.from({ length: x.reste }, (_, k) => k + 1).map((n) => `<label class="cl-etat"><input type="radio" name="personnes" value="${n}" required${Number(val) === n ? ' checked' : ''}> ${n === 1 ? '1 personne' : `${n} personnes, la même journée`}</label>`).join('')}
-      <p class="muted">Votre achat compte ${x.reste} parcours à réserver. Les parcours non utilisés ici pourront être réservés à une autre date.</p></fieldset>`;
+      <p class="muted">${x.l.droit && x.l.droit.genre === 'momentum' ? `Votre carte Momentum permet ${x.reste} visite${x.reste > 1 ? 's' : ''} de ce type. Chaque personne utilise ${x.l.droit.cout} station${x.l.droit.cout > 1 ? 's' : ''}.` : `Votre achat compte ${x.reste} parcours à réserver. Les parcours non utilisés ici pourront être réservés à une autre date.`}</p></fieldset>`;
   }
   function pageDate(t, x, err, etatChoisi, persChoisi) {
     const cal = L.calendrier(db, x.p.handle, x.espace, x.nuit);
@@ -524,11 +536,37 @@ function createApp(db) {
 
   function pageConnexion(err) {
     return page('Équipe', `<h1>Espace équipe</h1>${err ? `<p class="err">${esc(err)}</p>` : ''}
-      <form method="post" action="/equipe/connexion" class="card"><label for="c">Courriel</label>
-      <input id="c" type="email" name="courriel" autocomplete="username" placeholder="votre@courriel.com">
+      <form method="post" action="/equipe/connexion" class="card" autocomplete="off"><label for="c">Courriel</label>
+      <input id="c" type="text" inputmode="email" name="identifiant" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="votre@courriel.com">
       <label for="p">Mot de passe</label>
       <input id="p" type="password" name="motdepasse" required autocomplete="current-password"><button class="btn">Entrer</button>
-      <p class="muted">Administratrice principale : laissez le courriel vide.</p></form>`, { equipe: false });
+      <p class="muted">Administratrice principale : laissez le courriel vide.</p>
+      <p class="muted"><a href="/equipe/oubli">Mot de passe oublié ?</a></p></form>`, { equipe: false });
+  }
+  /** V6.1 : mot de passe oublié de l'équipe */
+  function pageOubliEquipe(ok, err) {
+    return page('Équipe', `<h1>Mot de passe oublié</h1>${err ? `<p class="err">${esc(err)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <form method="post" action="/equipe/oubli" class="card"><label for="c">Votre courriel</label>
+      <input id="c" type="email" name="courriel" required autocomplete="email" placeholder="votre@courriel.com">
+      <button class="btn">Recevoir un lien</button>
+      <p class="muted">Vous recevrez un lien pour choisir un nouveau mot de passe. Regardez aussi dans les onglets Promotions et Indésirables.</p>
+      <p class="muted"><a href="/equipe">Retour à la connexion</a></p></form>`, { equipe: false });
+  }
+  function pageReinitEquipe(t, err) {
+    return page('Équipe', `<h1>Nouveau mot de passe</h1><p>Administratrice principale de l’espace équipe.</p>${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <form method="post" action="/equipe/reinit" class="card"><input type="hidden" name="t" value="${esc(t)}">
+      <label for="m1">Nouveau mot de passe (10 caractères ou plus)</label><input id="m1" type="password" name="mdp" required minlength="10" autocomplete="new-password">
+      <label for="m2">Encore une fois</label><input id="m2" type="password" name="mdp2" required minlength="10" autocomplete="new-password">
+      <button class="btn">Enregistrer et entrer</button></form>`, { equipe: false });
+  }
+  const ADMIN_COURRIEL = () => String(process.env.ADMIN_COURRIEL || 'val@carbonliving.care').trim().toLowerCase();
+  const shaT = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+  /** Mot de passe de l'administratrice : celui de Render (STAFF_PASSWORD) ou celui choisi avec « Mot de passe oublié » */
+  function mdpAdminOk(m) {
+    const a = Buffer.from(String(m || '')); const b = Buffer.from(STAFF_PASSWORD);
+    if (STAFF_PASSWORD && a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+    const h = settings(db).admin_hash;
+    return !!(h && AU.verifierMdp(String(m || ''), h));
   }
   function pageInvitation(u, t, err) {
     return page('Bienvenue', `<h1>Bienvenue, ${esc(u.nom)}</h1><p>Choisissez votre mot de passe pour l’espace équipe d’Ankhora (accès : ${esc(AU.ROLES[u.role].nom)}).</p>${err ? `<p class="err">${esc(err)}</p>` : ''}
@@ -630,8 +668,9 @@ function createApp(db) {
   function pageCourriels(ok) {
     return page('Courriels', `<p class="lbl">Administration</p><h1>Courriels de confirmation</h1>${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
       <p>Le client reçoit ce courriel dès que sa date est réservée, en ligne ou par l’équipe (case « Envoyer la confirmation »). Chaque parcours a son modèle. Un modèle part seulement quand il est <b>activé</b>.</p>
+      <p class="muted">En bas de la liste : les courriels des ambassadrices et de Mon espace. Ils partent toujours, avec le texte enregistré.</p>
       <table class="tbl"><thead><tr><th>Modèle</th><th>Objet</th><th>État</th><th>Modifié</th><th></th></tr></thead><tbody>
-      ${C.liste(db).map((m) => `<tr><td><b>${esc(m.nom)}</b></td><td>${esc(m.sujet)}</td><td>${m.actif ? '<span class="pill pill--e">Activé</span>' : '<span class="pill">Brouillon</span>'}</td><td class="muted">${esc(heureLocale(m.maj_le))}${m.maj_par ? ' · ' + esc(m.maj_par) : ''}</td><td><a class="btn btn--line btn--sm" href="/equipe/courriels/modifier?cle=${m.cle}">Ouvrir</a></td></tr>`).join('')}
+      ${C.liste(db).map((m) => `<tr><td><b>${esc(m.nom)}</b></td><td>${esc(m.sujet)}</td><td>${C.estSpecial(m.cle) ? '<span class="pill pill--e">Part toujours</span>' : m.actif ? '<span class="pill pill--e">Activé</span>' : '<span class="pill">Brouillon</span>'}</td><td class="muted">${esc(heureLocale(m.maj_le))}${m.maj_par ? ' · ' + esc(m.maj_par) : ''}</td><td><a class="btn btn--line btn--sm" href="/equipe/courriels/modifier?cle=${m.cle}">Ouvrir</a></td></tr>`).join('')}
       </tbody></table>`, { equipe: true });
   }
   function pageCourriel(m, ok, err) {
@@ -643,8 +682,8 @@ function createApp(db) {
         <label>Objet</label><input name="sujet" value="${esc(m.sujet)}" style="width:100%">
         <label>Texte</label><textarea name="corps">${esc(m.corps)}</textarea>
         <p class="muted"><b>Mise en forme :</b> une ligne vide sépare les paragraphes · <code>## Titre</code> · <code>- puce</code> · <code>**gras**</code> · <code>[texte](https://lien)</code> · <code>[bouton: texte](https://lien)</code></p>
-        <p class="muted"><b>Champs remplis automatiquement :</b> ${Object.entries(C.VARIABLES).map(([k, d]) => `<code>{{${k}}}</code> ${esc(d)}`).join(' · ')}</p>
-        <label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>
+        <p class="muted"><b>Champs remplis automatiquement :</b> ${Object.entries(C.variablesPour(m.cle)).map(([k, d]) => `<code>{{${k}}}</code> ${esc(d)}`).join(' · ')}</p>
+        ${C.estSpecial(m.cle) ? '<p class="muted">Ce courriel part toujours, avec le texte enregistré ici.</p>' : `<label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>`}
         <p><button class="btn" name="faire" value="enregistrer">Enregistrer</button> <button class="btn btn--line" name="faire" value="apercu">Voir l’aperçu</button>
         <button class="btn btn--line" name="faire" value="essai">M’envoyer un essai</button> <button class="btn btn--line" name="faire" value="origine" onclick="return confirm('Remettre le texte d’origine ?')">Texte d’origine</button></p>
       </div><div><p class="lbl">Aperçu (exemple)</p><iframe sandbox="" srcdoc="${esc(html)}" title="Aperçu du courriel"></iframe></div></div></form>`, { equipe: true });
@@ -1038,6 +1077,8 @@ function createApp(db) {
     .dot.on{background:#C57B4E;border-color:#C57B4E}
     .cal-s{font-size:11px;color:#7A716A}
     .cal-dep{font-size:11px;color:#7A716A}
+    .cal-op{margin-top:4px;font-size:11.5px;line-height:1.3;padding:3px 7px;border-radius:7px;background:#1F2B27;border-left:3px solid #7FB3A0;color:#E6F0EC}
+    .cal-op--n{font-style:italic}
     .noc{overflow-x:auto;border:1px solid #D9CDBB;border-radius:12px;background:#fff}
     .noc table{border-collapse:collapse;font-size:12px;min-width:100%}
     .noc th,.noc td{border-bottom:1px solid #ECE4D7;border-right:1px solid #ECE4D7;padding:6px 5px;text-align:center;white-space:nowrap}
@@ -1051,6 +1092,39 @@ function createApp(db) {
     .kpi b{display:block;font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:26px}
     @media (max-width:760px){.cal{grid-template-columns:1fr 1fr}.cal-h{display:none}.cal-d{min-height:0}}
   </style>`;
+  // ---------- V6.2 : opérations du jour (ramonage, grand ménage, livraison…) ----------
+  const opsJour = (d) => db.prepare("SELECT * FROM operations WHERE date = ? ORDER BY COALESCE(NULLIF(heure, ''), '99'), id").all(d);
+  const opsDates = (du, au) => { const m = {}; for (const r of db.prepare('SELECT date, COUNT(*) n FROM operations WHERE date >= ? AND date <= ? GROUP BY date').all(du, au)) m[r.date] = r.n; return m; };
+  const heureOp = (h) => (h ? esc(String(h).replace(/^0(\d)/, '$1').replace(':', ' h ').replace(/ h 00$/, ' h')) : '');
+  function blocOperations(date, note) {
+    const ops = opsJour(date);
+    const cartes = ops.map((o) => `<div class="op"><div class="op-h">${o.heure ? heureOp(o.heure) : 'Toute la journée'}</div><div class="op-t"><b>${esc(o.titre)}</b>${o.note ? `<div class="op-n">${esc(o.note)}</div>` : ''}${o.qui ? `<div class="op-q">Ajouté par ${esc(o.qui)}</div>` : ''}</div>
+      <form method="post" action="/equipe/operations/retirer" onsubmit="return confirm('Retirer cette opération ?')"><input type="hidden" name="id" value="${o.id}"><input type="hidden" name="date" value="${date}"><button class="op-x" title="Retirer">Retirer</button></form></div>`).join('');
+    return `<style>
+      .ops{margin:22px 0 4px}.ops h2{margin:0 0 10px!important}
+      .op-note{background:#24302B;border:1px solid #4F7A6A;border-left:4px solid #7FB3A0;border-radius:12px;padding:14px 18px;margin:0 0 10px;color:#E6F0EC;font-size:16px;line-height:1.5;white-space:pre-wrap}
+      .op-note b{display:block;font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:#9CC9B8;margin:0 0 4px;font-weight:600}
+      .op{display:grid;grid-template-columns:130px 1fr auto;gap:16px;align-items:start;background:#1F2B27;border:1px solid #4F7A6A;border-left:4px solid #7FB3A0;border-radius:12px;padding:14px 18px;margin:0 0 10px;color:#E6F0EC}
+      .op-h{font-family:'Source Serif 4',Georgia,serif;font-size:20px;color:#9CC9B8}
+      .op-t b{font-size:17px;color:#F2F7F5;font-weight:600}.op-n{margin-top:4px;font-size:15px;line-height:1.5;white-space:pre-wrap;color:#D5E4DE}.op-q{margin-top:4px;font-size:12px;color:#8FB0A4}
+      .op form{margin:0}.op-x{background:transparent;border:1px solid #4F7A6A;color:#BFD9CF;border-radius:999px;padding:6px 12px;font-size:12px;cursor:pointer}.op-x:hover{background:#7FB3A0;color:#1A1714}
+      .op-aj summary{cursor:pointer;color:#9CC9B8;font-size:14px;letter-spacing:.06em;margin:4px 0 10px}
+      .op-aj .card{border-color:#4F7A6A!important}
+      @media (max-width:640px){.op{grid-template-columns:1fr}}
+    </style>
+    <section class="ops">
+      ${note || ops.length ? '<h2>À savoir aujourd’hui</h2>' : ''}
+      ${note ? `<div class="op-note"><b>Note du jour</b>${esc(note)}</div>` : ''}
+      ${cartes}
+      <details class="op-aj"${ops.length || note ? '' : ''}><summary>+ Ajouter une opération à une journée (ramonage, grand ménage, livraison…)</summary>
+        <form method="post" action="/equipe/operations/ajouter" class="card">
+          <div class="row2"><div><label>Date</label><input type="date" name="date" value="${date}" required></div><div><label>Heure du rendez-vous (facultatif)</label><input type="time" name="heure"></div></div>
+          <label>Quoi</label><input name="titre" required maxlength="120" placeholder="Ex. : Ramonage de la cheminée">
+          <label>Note (facultatif)</label><textarea name="note" rows="2" maxlength="1000" placeholder="Ex. : le ramoneur passe par l’entrée arrière, garder le salon libre"></textarea>
+          <button class="btn">Ajouter à cette journée</button>
+        </form></details>
+    </section>`;
+  }
   function pageCalendrier(duParam) {
     const s = settings(db);
     const base = /^\d{4}-\d{2}-\d{2}$/.test(duParam || '') ? duParam : L.today();
@@ -1075,7 +1149,8 @@ function createApp(db) {
         ${lignes}
         ${nuits.length || ouvert ? `<div class="cal-nuit">${dots} <span>${nuits.length}/${nbEsp} nocturne${nuits.length > 1 ? 's' : ''}</span></div>` : ''}
         ${soins.length ? `<div class="cal-s">${soins.length} soin${soins.length > 1 ? 's' : ''} bio</div>` : ''}
-        ${departs.map((x) => `<div class="cal-dep">↳ Jour 2 ${esc(PROD_COURT(x.produit_nom))} · ${esc(String(x.nom).split(' ')[0])}, départ 11 h</div>`).join('')}</a>`;
+        ${departs.map((x) => `<div class="cal-dep">↳ Jour 2 ${esc(PROD_COURT(x.produit_nom))} · ${esc(String(x.nom).split(' ')[0])}, départ 11 h</div>`).join('')}
+        ${opsJour(d).map((o) => `<div class="cal-op">${o.heure ? heureOp(o.heure) + ' · ' : ''}${esc(o.titre)}</div>`).join('')}${L.jour(db, d).note ? `<div class="cal-op cal-op--n">${esc(String(L.jour(db, d).note).slice(0, 60))}</div>` : ''}</a>`;
     }).join('');
     const mois = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     return page('Calendrier', `${CSS_CAL}<p class="lbl">Opérations</p><h1>Calendrier</h1>
@@ -1083,7 +1158,7 @@ function createApp(db) {
       <a class="btn btn--line btn--sm" href="/equipe/calendrier">Aujourd’hui</a>
       <a class="btn btn--line btn--sm" href="/equipe/calendrier?du=${L.addDays(debut, 28)}">4 semaines →</a>
       <b>${esc(mois(jours[0]))}${mois(jours[0]) !== mois(jours[34]) ? ' – ' + esc(mois(jours[34])) : ''}</b></div>
-      <p class="muted">Chaque case : clients du jour sur ${s.places_par_jour} places, parcours et états, soins nocturnes (un rond par espace, plein = pris), soins de bio-optimisation et départs du matin. Cliquez une journée pour tout le détail.</p>
+      <p class="muted">Chaque case : clients du jour sur ${s.places_par_jour} places, parcours et états, soins nocturnes (un rond par espace, plein = pris), soins de bio-optimisation et départs du matin. En vert : les opérations et les notes du jour (ramonage, grand ménage…). Cliquez une journée pour tout le détail.</p>
       <div class="cal">${['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map((x) => `<div class="cal-h">${x}</div>`).join('')}${cartes}</div>`, { equipe: true });
   }
   // ---------- Grilles d'occupation (parcours et soins), même modèle que les soins nocturnes ----------
@@ -1264,12 +1339,13 @@ function createApp(db) {
     const PASSE = 30;
     const debut = date < L.addDays(L.today(), -PASSE) ? date : L.addDays(L.today(), -PASSE);
     const nbJ = Math.max(184 + PASSE, s.horizon_jours + 1 + PASSE, Math.round((Date.parse(date) - Date.parse(debut)) / 864e5) + 8);
+    const opsM = opsDates(debut, L.addDays(debut, nbJ));
     const strip = Array.from({ length: nbJ }, (_, i) => L.addDays(debut, i)).map((d) => {
       const n = L.occupation(db, d);
       const bloque = L.jour(db, d).bloque;
       const ouvert = s.jours_ouverts.includes(L.weekday(d)) && !bloque;
       const mois = d.endsWith('-01') || d === L.today() ? `<span class="mois">${esc(L.longDate(d).split(' ').slice(2, 3).join(''))}</span>` : '';
-      return `<a href="/equipe?date=${d}" class="${d === date ? 'cur' : ''} ${d < L.today() ? 'passe' : ''} ${n > s.places_par_jour ? 'warn' : ''} ${d.endsWith('-01') ? 'debut' : ''}">${mois}${L.JOURS[L.weekday(d)].slice(0, 3)} ${Number(d.slice(8))}<br>${ouvert ? `${n}/${s.places_par_jour}` : bloque ? 'bloqué' : 'fermé'}${n && !ouvert ? ` · ${n}` : ''}</a>`;
+      return `<a href="/equipe?date=${d}" class="${d === date ? 'cur' : ''} ${d < L.today() ? 'passe' : ''} ${n > s.places_par_jour ? 'warn' : ''} ${d.endsWith('-01') ? 'debut' : ''} ${opsM[d] ? 'aops' : ''}"${opsM[d] ? ` title="${opsM[d]} opération${opsM[d] > 1 ? 's' : ''} à savoir"` : ''}>${mois}${L.JOURS[L.weekday(d)].slice(0, 3)} ${Number(d.slice(8))}<br>${ouvert ? `${n}/${s.places_par_jour}` : bloque ? 'bloqué' : 'fermé'}${n && !ouvert ? ` · ${n}` : ''}${opsM[d] ? '<i class="opdot"></i>' : ''}</a>`;
     }).join('');
     const enc = j.encadrement;
     const soins = S.duJour(db, date);
@@ -1371,6 +1447,7 @@ function createApp(db) {
       .jr .strip a.warn{border-color:var(--ember)}
       .jr .strip a.debut{border-left:3px solid var(--copper)}
       .jr .strip a.passe:not(.cur){opacity:.55}
+      .jr .strip a{position:relative}.jr .strip a.aops{border-bottom:3px solid #7FB3A0}.opdot{position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:#7FB3A0}
       .jann{margin-top:10px}.jann li{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--ligne)}
       .jann .pill{background:#3A332E;color:var(--sand)}
       .jr .stats{gap:14px}
@@ -1430,6 +1507,7 @@ function createApp(db) {
       </div>
       ${j.n > j.places ? `<p class="err">Plus de ${j.places} personnes : prévoir ${enc.accueil} à l’accueil et ${enc.plancher} au plancher${enc.depasse ? ' (au-delà de la grille)' : ''}.</p>` : ''}
 
+      ${blocOperations(date, j.jour.note)}
       <h2>Qui vient aujourd’hui</h2>
       <p class="muted">${j.rows.length ? `${j.rows.length} réservation${j.rows.length > 1 ? 's' : ''}${sansResa.length ? ` et ${sansResa.length} personne${sansResa.length > 1 ? 's' : ''} pour un soin seulement` : ''}, dans l’ordre où elles ont été prises.` : sansResa.length ? 'Aucune réservation de parcours, seulement des soins.' : ''}</p>
       ${j.rows.length || sansResa.length ? `<div class="jl">${fiches}${fichesSoins}</div>` : '<p class="jvide">Aucune réservation ce jour-là.</p>'}
@@ -1877,6 +1955,186 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
     { hero: { eyebrow: 'Ambassadeur Ankhora', title: `Bonjour ${esc(a.prenom)}`, sub: 'Merci de faire rayonner Ankhora.', img: photo('terrasse') } });
   }
   /** V6 : l'équipe voit le portail d'un ambassadeur exactement comme lui, en lecture seule (aucun bouton n'agit, aucune connexion à son compte) */
+  // ---------- V6.2 : « Mon espace » des clientes (Valérie, 16 déc. 2026) ----------
+  function clientQui(req) {
+    const v = unsign(cookies(req).ak_client);
+    if (!v) return null;
+    const [id, exp] = v.split('|');
+    if (!(Number(exp) > Date.now())) return null;
+    const c = CL.parId(db, Number(id));
+    return c && c.hash ? c : null;
+  }
+  function cookieClient(id) {
+    const v = sign(`${id}|${Date.now() + 30 * 24 * 3600e3}`);
+    return { 'Set-Cookie': `ak_client=${encodeURIComponent(v)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000` };
+  }
+  const heroEspace = { eyebrow: 'Mon espace', title: 'Votre espace Ankhora', sub: 'Vos forfaits, vos visites et ce qu’il vous reste à vivre.', img: photo('pyramide') };
+  const CSS_ESP = `<style>
+    .esp-kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0 4px}
+    .esp-kpi div{background:#1A1714;color:#D9CDBB;border-radius:14px;padding:14px 16px}
+    .esp-kpi b{display:block;font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:30px;color:#fff;line-height:1.1}
+    .esp-kpi span{font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+    .esp-barre{height:8px;border-radius:99px;background:#E6DCCD;overflow:hidden;margin:10px 0 4px}.esp-barre i{display:block;height:100%;background:#C57B4E}
+    .esp-v{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid #E6DCCD}
+    .esp-v:first-of-type{border-top:0}
+    .esp-pol{font-size:14px;color:#5E554E}
+  </style>`;
+  function contenuLiving() {
+    const c = settings(db).living_contenu;
+    return c && typeof c === 'object' ? c : {};
+  }
+  const lienSur = (u) => (/^https:\/\/[^\s"'<>]+$/.test(String(u || '').trim()) ? String(u).trim() : '');
+  function carteAchat(a, apercu) {
+    const ech = a.echeanceReelle ? `<p class="muted">${a.echu ? 'Date limite passée le' : 'À vivre au plus tard le'} ${esc(L.longDate(a.echeanceReelle))}</p>` : '';
+    const btn = (txt) => (a.statut === 'actif' && !a.echu && a.reste > 0 ? `<a class="btn" href="/mon-espace/reserver?a=${a.id}"${apercu ? ' data-apercu="1"' : ''}>${txt}</a>` : '');
+    if (a.genre === 'momentum') {
+      const s = a.solde;
+      return `<div class="card"><p class="lbl">Momentum · carte partageable · ${esc(a.numero)}</p><h3>${s.total} stations</h3>
+        <div class="esp-barre"><i style="width:${Math.round((s.utilise / Math.max(1, s.total)) * 100)}%"></i></div>
+        <p><b>${s.reste} station${s.reste > 1 ? 's' : ''} restante${s.reste > 1 ? 's' : ''}</b> · ${s.utilise} utilisée${s.utilise > 1 ? 's' : ''} ou réservée${s.utilise > 1 ? 's' : ''}</p>
+        <p class="muted">Une Découverte utilise 1 station, une Exploration 2, une Signature 4, par personne. Votre carte se partage avec un proche ou des invités.</p>
+        ${ech}${btn('Réserver une visite')}</div>`;
+    }
+    if (a.genre === 'living') {
+      const c = a.solde.compteurs;
+      const l = (k, nom) => `<div><span>${nom}</span><b>${c[k].reste}</b><span>restant${c[k].reste > 1 ? 's' : ''} sur ${c[k].total}</span></div>`;
+      return `<div class="card"><p class="lbl">Living · abonnement annuel · ${esc(a.numero)}</p><h3>Ce qu’il vous reste cette année</h3>
+        <div class="esp-kpi">${l('signature', 'Signatures')}${l('exploration', 'Explorations')}${l('coaching', 'Coachings 45 min')}</div>
+        <p class="muted">Pour réserver un coaching, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>.</p>
+        ${ech}${btn('Réserver une Signature ou une Exploration')}</div>`;
+    }
+    const total = Math.max(0, a.quantite - a.utilise);
+    return `<div class="card"><p class="lbl">${esc(a.produit_nom || 'Parcours')} · ${esc(a.numero)}</p><h3>${esc(a.libelle || 'Parcours')}</h3>
+      <p>${a.statut === 'annule' ? 'Annulé' : a.statut === 'rabais' ? 'Converti en rabais' : a.echu ? 'Date limite passée : le montant payé peut s’appliquer en rabais sur un parcours. Écrivez-nous.' : a.reste > 0 ? `<b>${a.reste} à réserver</b> sur ${total}` : `Tout est réservé (${total})`}</p>
+      ${ech}${btn(a.reste > 1 ? `Choisir mes dates (${a.reste})` : 'Choisir ma date')}</div>`;
+  }
+  /** Peut-on reporter en ligne ? Seulement à 3 jours ou plus de la visite (la politique retient 25 % à moins de 72 h). */
+  const reportable = (v) => Math.round((Date.parse(v.date) - Date.parse(L.today())) / 864e5) >= 3;
+  function pageEspace(d, msg, { apercu = false } = {}) {
+    const prenom = esc(String(d.nom || '').split(' ')[0] || 'à vous');
+    const actifs = d.achats.filter((a) => a.genre !== 'carte' && a.statut !== 'annule');
+    const liv = d.living ? contenuLiving() : null;
+    const visite = (v, futur) => `<div class="esp-v"><div><b>${esc(L.longDate(v.date))}</b><br><span class="muted">${esc(v.produit_nom || 'Visite')}${v.etat ? ' · ' + esc(v.etat) : ''}${v.personnes > 1 ? ` · ${v.personnes} personnes` : ''}${v.plage ? ' · ' + esc(v.plage) : ''}${v.statut === 'annulee' ? ' · annulée' : v.statut === 'absent' ? ' · absence' : ''}</span></div>
+      ${futur ? (reportable(v) ? `<form method="post" action="/mon-espace/reporter" onsubmit="return confirm('Libérer cette date pour en choisir une autre ?')"><input type="hidden" name="id" value="${v.id}"><button class="btn btn--line btn--sm">Reporter</button></form>`
+        : '<span class="esp-pol">Moins de 72 h : appelez-nous pour la reporter</span>') : ''}</div>`;
+    return page('Mon espace', `${CSS_ESP}${msg ? `<p class="ok">${msg}</p>` : ''}
+      <h2>Bonjour ${prenom}</h2>
+      <p class="muted">${esc(d.courriel)} · <a href="/mon-espace/deconnexion">Me déconnecter</a></p>
+      <p class="lbl" style="margin-top:22px">Mes forfaits</p>
+      ${actifs.length ? actifs.map((a) => carteAchat(a, apercu)).join('') : '<p class="card">Aucun forfait pour l’instant. Découvrez nos parcours sur <a href="https://ankhora.care">ankhora.care</a>.</p>'}
+      ${liv ? `<p class="lbl" style="margin-top:22px">Living · entre les visites</p>
+        ${liv.enseignement_titre ? `<div class="card"><p class="lbl">L’enseignement du mois</p><h3>${esc(liv.enseignement_titre)}</h3>${liv.enseignement_texte ? `<p style="white-space:pre-wrap">${esc(liv.enseignement_texte)}</p>` : ''}${lienSur(liv.enseignement_lien) ? `<a class="btn btn--line" href="${esc(lienSur(liv.enseignement_lien))}" target="_blank" rel="noopener">Voir l’enseignement</a>` : ''}</div>` : ''}
+        ${liv.live_quand || lienSur(liv.live_lien) ? `<div class="card"><p class="lbl">Live Q&amp;A du mois</p><h3>${esc(liv.live_quand || 'Ce mois-ci')}</h3>${lienSur(liv.live_lien) ? `<a class="btn" href="${esc(lienSur(liv.live_lien))}" target="_blank" rel="noopener">Rejoindre le live</a>` : ''}</div>` : ''}
+        ${(liv.meditations || []).length ? `<div class="card"><p class="lbl">Méditations et pratiques</p>${liv.meditations.map((m) => `<p>${lienSur(m.lien) ? `<a href="${esc(lienSur(m.lien))}" target="_blank" rel="noopener">${esc(m.titre || m.lien)}</a>` : esc(m.titre)}</p>`).join('')}</div>` : ''}
+        ${!liv.enseignement_titre && !liv.live_quand && !lienSur(liv.live_lien) && !(liv.meditations || []).length ? '<p class="card">L’enseignement du mois, le lien du live et les méditations arrivent ici bientôt.</p>' : ''}` : ''}
+      <p class="lbl" style="margin-top:22px">Mes prochaines visites</p>
+      <div class="card">${d.aVenir.length ? d.aVenir.map((v) => visite(v, true)).join('') : '<p class="muted" style="margin:0">Aucune visite à venir.</p>'}
+        <p class="esp-pol" style="margin-top:12px">Politique de report : à 3 jours ou plus, vous reportez vous-même ici, sans frais. Avec moins de 72 h d’avis, 25 % de la valeur est retenue ; moins de 48 h, 50 % ; moins de 24 h, 100 %. Pour un report à moins de 72 h, appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p></div>
+      ${d.passees.length ? `<p class="lbl" style="margin-top:22px">Mes visites passées</p><div class="card">${d.passees.slice(0, 30).map((v) => visite(v, false)).join('')}</div>` : ''}`,
+    { hero: { ...heroEspace, title: `Bonjour ${prenom}`, sub: 'Vos forfaits, vos visites et ce qu’il vous reste à vivre.' } });
+  }
+  function pageConnexionClient(err, ok) {
+    return page('Mon espace', `${err ? `<p class="err">${esc(err)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <form method="post" action="/mon-espace/connexion" class="card"><p class="lbl">Mon espace</p><h2>Connexion</h2>
+        <label for="courriel">Courriel</label><input id="courriel" name="courriel" type="email" required autocomplete="email">
+        <label for="mdp">Mot de passe</label><input id="mdp" name="mdp" type="password" required autocomplete="current-password">
+        <button class="btn">Entrer dans mon espace</button>
+        <p class="muted" style="margin-top:14px"><a href="/mon-espace/acces">Première visite ou mot de passe oublié ?</a> Recevez un lien par courriel pour choisir votre mot de passe.</p></form>`,
+    { hero: heroEspace });
+  }
+  function pageAccesClient(ok, err) {
+    return page('Mon espace', `${err ? `<p class="err">${esc(err)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <form method="post" action="/mon-espace/acces" class="card"><p class="lbl">Mon espace</p><h2>Créer mon compte ou choisir un nouveau mot de passe</h2>
+        <p class="muted">Écrivez le courriel utilisé lors de vos achats. Nous vous envoyons un lien, valable 24 heures, pour choisir votre mot de passe. Tous vos achats faits avec ce courriel s’y rattachent.</p>
+        <label for="courriel">Courriel de vos achats</label><input id="courriel" name="courriel" type="email" required autocomplete="email">
+        <button class="btn">Recevoir mon lien</button>
+        <p class="muted" style="margin-top:14px"><a href="/mon-espace">Retour à la connexion</a></p></form>`,
+    { hero: { ...heroEspace, sub: 'Un compte en deux minutes, avec le courriel de vos achats.' } });
+  }
+  function pageMdpClient(c, t, err) {
+    return page('Mon espace', `${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <form method="post" action="/mon-espace/mdp" class="card"><p class="lbl">Mon espace</p><h2>Choisir mon mot de passe</h2>
+        <p class="muted">${esc(c.courriel)}</p><input type="hidden" name="t" value="${esc(t)}">
+        <input type="hidden" name="courriel" value="${esc(c.courriel)}" autocomplete="username">
+        <label for="m1">Mot de passe (8 caractères ou plus)</label><input id="m1" type="password" name="mdp" required minlength="8" autocomplete="new-password">
+        <label for="m2">Encore une fois</label><input id="m2" type="password" name="mdp2" required minlength="8" autocomplete="new-password">
+        <button class="btn">Enregistrer et entrer</button></form>`, { hero: heroEspace });
+  }
+
+  // ---------- V6.2 : onglet Clients de l'équipe ----------
+  const TYPES_AJ = { stations: 'Stations Momentum', signature: 'Signature Living', exploration: 'Exploration Living', coaching: 'Coaching Living' };
+  function pageClients(q) {
+    const rows = CL.chercher(db, q || '');
+    const liste = rows.slice(0, 200);
+    return page('Clients', `<p class="lbl">Ventes</p><h1>Clients</h1>
+      <p class="muted">Chaque cliente avec ses achats, ses visites et ce qui lui reste. ${rows.length} au total${q ? ' pour cette recherche' : ''}.</p>
+      <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q || '')}" placeholder="Nom, courriel ou téléphone"></div><button class="btn btn--line">Chercher</button>
+        ${AU.permis('admin', 'POST', '/equipe/clients/living') ? '<a class="btn btn--line" href="/equipe/clients/living">Contenu Living</a>' : ''}</form>
+      ${liste.length ? `<div class="tscroll"><table><thead><tr><th>Cliente</th><th>Achats</th><th>Visites</th><th>Dernière activité</th><th>Mon espace</th></tr></thead><tbody>
+        ${liste.map((g) => `<tr><td><a href="/equipe/clients/fiche?k=${encodeURIComponent(g.cle)}"><b>${esc(g.nom || '—')}</b></a><br><span class="muted">${esc(g.courriel)} ${esc(g.telephone || '')}</span></td>
+          <td>${g.achats}</td><td>${g.visites}</td><td>${esc(g.derniere || '—')}</td><td>${g.compte ? '<span class="pill pill--e">Compte créé</span>' : '<span class="muted">—</span>'}</td></tr>`).join('')}
+      </tbody></table></div>${rows.length > liste.length ? `<p class="muted">Les 200 plus récentes sont affichées. Cherchez un nom pour trouver les autres.</p>` : ''}` : '<p class="muted">Aucune cliente trouvée.</p>'}`, { equipe: true });
+  }
+  function pageFicheClient(k, ok, err) {
+    const d = CL.dossier(db, k, AC);
+    if (!d.achats.length && !d.aVenir.length && !d.passees.length) return page('Cliente', '<h1>Cliente introuvable</h1><p><a href="/equipe/clients">← Clients</a></p>', { equipe: true });
+    const compte = d.courriel ? CL.parCourriel(db, d.courriel) : null;
+    const etat = (a) => (a.statut === 'annule' ? 'Annulé' : a.statut === 'rabais' ? 'Converti en rabais' : a.echu ? 'Échu' : a.reste > 0 ? 'À réserver' : 'Tout réservé');
+    const reste = (a) => {
+      if (a.genre === 'momentum') return `${a.solde.reste} station${a.solde.reste > 1 ? 's' : ''} sur ${a.solde.total}`;
+      if (a.genre === 'living') { const c = a.solde.compteurs; return `Signatures ${c.signature.reste}/${c.signature.total} · Explorations ${c.exploration.reste}/${c.exploration.total} · Coachings ${c.coaching.reste}/${c.coaching.total}`; }
+      if (a.genre === 'carte') return 'Carte cadeau';
+      return `${a.reste} sur ${Math.max(0, a.quantite - a.utilise)}`;
+    };
+    const ajustables = d.achats.filter((a) => ['momentum', 'living'].includes(a.genre) && a.statut === 'actif');
+    const histoAj = ajustables.flatMap((a) => a.solde.ajustements.map((c) => ({ ...c, numero: a.numero })));
+    return page('Cliente', `<p><a href="/equipe/clients">← Clients</a></p><p class="lbl">Cliente</p><h1>${esc(d.nom || 'Sans nom')}</h1>
+      ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <div class="card"><dl class="dl">${d.courriel ? `<div><dt>Courriel</dt><dd>${esc(d.courriel)}</dd></div>` : ''}${d.telephone ? `<div><dt>Téléphone</dt><dd>${esc(d.telephone)}</dd></div>` : ''}
+        <div><dt>Total acheté</dt><dd>${esc(argent(d.total))}</dd></div><div><dt>Mon espace</dt><dd>${compte && compte.hash ? `Compte créé${compte.derniere_connexion ? ', dernière connexion ' + esc(compte.derniere_connexion.slice(0, 10)) : ''}` : 'Pas encore de compte'}</dd></div></dl>
+        <p style="margin-top:14px"><a class="btn" href="/equipe/clients/voir?k=${encodeURIComponent(k)}">Voir ce que la cliente voit</a></p></div>
+      <h2>Achats et ce qui reste</h2>
+      <div class="tscroll"><table><thead><tr><th>Date</th><th>Commande</th><th>Achat</th><th>Reste</th><th>État</th><th>Échéance</th></tr></thead><tbody>
+        ${d.achats.map((a) => `<tr><td>${esc(a.date_achat || '—')}</td><td>${esc(a.numero)}</td><td>${esc(a.libelle || a.produit_nom || '—')}${a.montant ? `<br><span class="muted">${esc(argent(a.montant))}</span>` : ''}</td><td>${esc(reste(a))}</td><td>${etat(a)}</td><td>${esc(a.echeanceReelle || '—')}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${ajustables.length ? `<h2>Poinçonner ou corriger</h2>
+        <form method="post" action="/equipe/clients/ajuster" class="card"><input type="hidden" name="k" value="${esc(k)}">
+          <p class="muted">Pour une visite vécue sans réservation en ligne, un coaching donné ou une correction. Un nombre négatif redonne des stations ou des visites.</p>
+          <div class="row2"><div><label>Forfait</label><select name="achat">${ajustables.map((a) => `<option value="${a.id}">${esc(a.numero)} · ${a.genre === 'momentum' ? 'Momentum' : 'Living'}</option>`).join('')}</select></div>
+          <div><label>Quoi</label><select name="type">${Object.entries(TYPES_AJ).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div></div>
+          <div class="row2"><div><label>Nombre</label><input name="quantite" type="number" value="1" step="1"></div><div><label>Note</label><input name="note" maxlength="300" placeholder="Ex. : Signature du 20 décembre avec son conjoint"></div></div>
+          <button class="btn">Enregistrer</button></form>
+        ${histoAj.length ? `<div class="card"><p class="lbl">Historique des poinçons</p>${histoAj.map((c) => `<p class="muted">${esc(c.date)} · ${esc(c.numero)} · ${c.quantite > 0 ? '−' : '+'}${Math.abs(c.quantite)} ${esc(CL.NOMS[c.type])}${c.note ? ' · ' + esc(c.note) : ''}${c.qui ? ' · ' + esc(c.qui) : ''}</p>`).join('')}</div>` : ''}` : ''}
+      <h2>Visites</h2>
+      ${d.aVenir.length || d.passees.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Parcours</th><th>Personnes</th><th>Statut</th></tr></thead><tbody>
+        ${[...d.aVenir, ...d.passees].map((v) => `<tr><td><a href="/equipe?date=${v.date}">${esc(v.date)}</a></td><td>${esc(v.produit_nom || v.produit)}${v.etat ? `<br><span class="muted">${esc(v.etat)}</span>` : ''}</td><td>${v.personnes || 1}</td><td>${v.statut === 'confirmee' ? (v.date >= L.today() ? 'À venir' : 'Venue') : v.statut === 'absent' ? 'Absence' : 'Annulée'}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucune visite.</p>'}
+      ${d.soins.length ? `<h2>Soins de bio-optimisation</h2><div class="card">${d.soins.map((s) => `<p>${esc(s.date)} · ${esc(s.type)} ${s.duree} min</p>`).join('')}</div>` : ''}`, { equipe: true });
+  }
+  /** Ce que voit la cliente, en lecture seule (comme l'aperçu des ambassadeurs) */
+  function pageApercuClient(k) {
+    const d = CL.dossier(db, k, AC);
+    const barre = `<div style="position:sticky;top:0;z-index:50;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#C57B4E;color:#fff;padding:12px 20px;font-family:'Source Sans 3',Arial,sans-serif">
+      <a class="btn btn--line btn--sm" href="/equipe/clients/fiche?k=${encodeURIComponent(k)}" style="color:#fff;border-color:#fff">← Fiche de la cliente</a>
+      <span style="flex:1;min-width:220px">Ce que voit <b>${esc(d.nom || 'la cliente')}</b> dans Mon espace. Lecture seule : rien ne peut être changé ici.</span></div>`;
+    let html = pageEspace(d, null, { apercu: true }).replace('<body class="cl">', '<body class="cl">' + barre);
+    html = html.split('method="post" action="/mon-espace/').join('onsubmit="return false" data-apercu="/mon-espace/')
+      .split('href="/mon-espace/deconnexion"').join('href="#"').split('href="/mon-espace/reserver?').join('data-apercu="1" href="#?');
+    return html.replace('</head>', '<style>form[data-apercu] button,a[data-apercu]{pointer-events:none;opacity:.55}</style></head>');
+  }
+  function pageLiving(ok) {
+    const c = contenuLiving();
+    return page('Contenu Living', `<p><a href="/equipe/clients">← Clients</a></p><p class="lbl">Living</p><h1>Contenu du mois</h1>
+      ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <p class="muted">Ce que les membres Living voient dans Mon espace, entre les visites. Les liens doivent commencer par https://.</p>
+      <form method="post" action="/equipe/clients/living" class="card">
+        <label>Enseignement du mois · titre</label><input name="enseignement_titre" value="${esc(c.enseignement_titre || '')}" placeholder="Ex. : Le système nerveux">
+        <label>Enseignement · quelques lignes</label><textarea name="enseignement_texte" rows="3">${esc(c.enseignement_texte || '')}</textarea>
+        <label>Enseignement · lien</label><input name="enseignement_lien" value="${esc(c.enseignement_lien || '')}" placeholder="https://">
+        <div class="row2"><div><label>Live Q&amp;A · quand</label><input name="live_quand" value="${esc(c.live_quand || '')}" placeholder="Ex. : mardi 12 janvier, 19 h"></div><div><label>Live Q&amp;A · lien Zoom</label><input name="live_lien" value="${esc(c.live_lien || '')}" placeholder="https://"></div></div>
+        <label>Méditations et pratiques · une par ligne : titre | lien</label><textarea name="meditations" rows="4" placeholder="Respiration du matin | https://…">${esc((c.meditations || []).map((m) => `${m.titre} | ${m.lien}`).join('\n'))}</textarea>
+        <button class="btn">Enregistrer</button></form>`, { equipe: true });
+  }
   function pageApercuAmb(id) {
     const as = AM.liste(db, tauxAmb());
     const i = as.findIndex((x) => x.id === id);
@@ -2119,6 +2377,8 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         const ex = extrasDepuis(x, f, f.date);
         if (!ex) return send(res, 400, pageRepasClient(f.t, x, f.date, 'Un de vos choix n’est pas valable. Vérifiez vos options.', etat, f));
         if (cmd.demo) return send(res, 200, pageCommande(f.t, cmd, `Aperçu : la réservation serait confirmée pour le <b>${esc(L.longDate(f.date))}</b>. Rien n’a été enregistré.`, true));
+        // V6.2 : Momentum et Living, le solde a pu changer depuis l'ouverture de la page
+        if (x.l.droit && !CL.peutReserver(db, x.l.droit, np)) return send(res, 409, pageDate(f.t, x, x.l.droit.genre === 'momentum' ? 'Il ne reste plus assez de stations sur votre carte pour cette visite. Retournez à votre espace pour voir votre solde.' : 'Cette visite de votre Living est déjà réservée. Retournez à votre espace pour voir ce qui reste.', etat, np));
         const note = ex.lignes.length ? `À régler sur place : ${ex.lignes.join(' · ')} (total ${argent(ex.total)} avant taxes)` : null;
         const r = L.reserver(db, {
           date: f.date, produit: x.p.handle, etat, espaceNom: x.espace || ex.nuit || undefined, nuit: x.nuit || Boolean(ex.nuit), nom: cmd.nom, courriel: cmd.email,
@@ -2135,6 +2395,67 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         return send(res, 200, pageCommande(f.t, cmd, `C’est réservé pour le <b>${esc(L.longDate(f.date))}</b>${np > 1 ? `, pour <b>${np} personnes</b>` : ''}.${ex.lignes.length ? `<br>Vos ajouts, à régler sur place : ${ex.lignes.map(esc).join(' · ')} (total ${argent(ex.total)} avant taxes).` : ''}`, true));
       }
 
+      // V6.2 : Mon espace des clientes
+      if (p === '/mon-espace' && req.method === 'GET') {
+        const c = clientQui(req);
+        if (!c) return send(res, 200, pageConnexionClient());
+        return send(res, 200, pageEspace(CL.dossier(db, c.courriel, AC), url.searchParams.get('ok') ? esc(url.searchParams.get('ok')) : null));
+      }
+      if (p === '/mon-espace/connexion') {
+        if (req.method !== 'POST') return redirect(res, '/mon-espace');
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('mc' + ip) || []).filter((t) => t > Date.now() - 15 * 60e3);
+        if (essais.length >= 10) return send(res, 429, pageConnexionClient('Trop d’essais. Réessayez dans 15 minutes.'));
+        const f = await body(req);
+        const c = CL.connecter(db, f.courriel, f.mdp, AU.verifierMdp);
+        if (!c) { tries.set('mc' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexionClient('Courriel ou mot de passe incorrect. Première visite ? Cliquez sur « Première visite ou mot de passe oublié ».')); }
+        return redirect(res, '/mon-espace', cookieClient(c.id));
+      }
+      if (p === '/mon-espace/acces') {
+        if (req.method !== 'POST') return send(res, 200, pageAccesClient());
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('ma' + ip) || []).filter((t) => t > Date.now() - 3600e3);
+        if (essais.length >= 5) return send(res, 429, pageAccesClient(null, 'Trop de demandes d’ici. Réessayez dans une heure.'));
+        tries.set('ma' + ip, [...essais, Date.now()]);
+        const f = await body(req);
+        const t = CL.lienAcces(db, f.courriel);
+        if (t) A.accesClient(String(f.courriel).trim().toLowerCase(), `${BASE_URL()}/mon-espace/mdp?t=${t}`).catch(() => {});
+        return send(res, 200, pageAccesClient('Si ce courriel correspond à un achat chez Ankhora, un lien part dans quelques minutes. Regardez aussi dans les onglets Promotions et Indésirables.'));
+      }
+      if (p === '/mon-espace/mdp') {
+        if (req.method === 'POST') {
+          const f = await body(req); const c = CL.parJeton(db, f.t);
+          if (!c) return send(res, 410, pageAccesClient(null, 'Ce lien n’est plus valide. Demandez-en un nouveau.'));
+          const m = String(f.mdp || '');
+          if (m.length < 8 || m !== f.mdp2) return send(res, 400, pageMdpClient(c, f.t, m.length < 8 ? 'Au moins 8 caractères.' : 'Les deux mots de passe ne sont pas pareils.'));
+          CL.definirMdp(db, c.id, m, AU.hacher);
+          return redirect(res, '/mon-espace', cookieClient(c.id));
+        }
+        const t = url.searchParams.get('t') || ''; const c = CL.parJeton(db, t);
+        return c ? send(res, 200, pageMdpClient(c, t)) : send(res, 410, pageAccesClient(null, 'Ce lien n’est plus valide. Demandez-en un nouveau.'));
+      }
+      if (p === '/mon-espace/deconnexion') return redirect(res, '/mon-espace', { 'Set-Cookie': 'ak_client=; Path=/; Max-Age=0' });
+      if (p === '/mon-espace/reserver') {
+        const c = clientQui(req);
+        if (!c) return redirect(res, '/mon-espace');
+        const a = db.prepare('SELECT * FROM achats WHERE id = ?').get(Number(url.searchParams.get('a')));
+        if (!a || String(a.courriel || '').toLowerCase() !== c.courriel) return redirect(res, '/mon-espace');
+        const cmd = AC.trouver(db, a.numero, c.courriel);
+        if (!cmd || cmd.carte || cmd.echu) return redirect(res, '/mon-espace?ok=' + encodeURIComponent('Ce forfait ne peut plus se réserver en ligne. Écrivez-nous à hello@ankhora.care.'));
+        return redirect(res, '/reserver/commande?t=' + newToken(cmd));
+      }
+      if (p === '/mon-espace/reporter' && req.method === 'POST') {
+        const c = clientQui(req);
+        if (!c) return redirect(res, '/mon-espace');
+        const f = await body(req);
+        const d = CL.dossier(db, c.courriel, AC);
+        const v = d.aVenir.find((x) => x.id === Number(f.id));
+        if (!v) return redirect(res, '/mon-espace');
+        if (!reportable(v)) return redirect(res, '/mon-espace?ok=' + encodeURIComponent(`Votre visite est dans moins de 72 heures : appelez-nous au ${PHONE} pour la reporter.`));
+        L.annuler(db, v.id, 'report', 'La cliente (Mon espace)');
+        db.prepare("UPDATE soins SET statut = 'annule' WHERE reservation_id = ? AND statut = 'confirme'").run(v.id);
+        return redirect(res, '/mon-espace?ok=' + encodeURIComponent(`Votre visite du ${L.longDate(v.date)} est libérée. Choisissez votre nouvelle date avec le bouton de votre forfait.`));
+      }
       // Ambassadeurs (public)
       if (p.startsWith('/a/')) {
         const code = decodeURIComponent(p.slice(3)).trim();
@@ -2221,10 +2542,12 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         const essais = (tries.get('cx' + ip) || []).filter((t) => t > Date.now() - 15 * 60e3);
         if (essais.length >= 10) return send(res, 429, pageConnexion('Trop d’essais. Réessayez dans 15 minutes.'));
         const f = await body(req);
-        const courriel = String(f.courriel || '').trim();
-        if (!courriel) {
-          const a = Buffer.from(String(f.motdepasse || '')); const b = Buffer.from(STAFF_PASSWORD);
-          if (!STAFF_PASSWORD || a.length !== b.length || !crypto.timingSafeEqual(a, b)) { tries.set('cx' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexion('Courriel ou mot de passe incorrect.')); }
+        let courriel = String(f.identifiant != null ? f.identifiant : (f.courriel || '')).trim();
+        // V6.1 : si le navigateur a rempli la case avec autre chose qu'un courriel (ex. une adresse), on l'ignore
+        if (!courriel.includes('@')) courriel = '';
+        const estAdmin = !courriel || (courriel.toLowerCase() === ADMIN_COURRIEL() && !db.prepare('SELECT id FROM utilisateurs WHERE courriel = ? AND actif = 1 AND hash IS NOT NULL').get(courriel.toLowerCase()));
+        if (estAdmin) {
+          if (!mdpAdminOk(f.motdepasse)) { tries.set('cx' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexion('Courriel ou mot de passe incorrect.')); }
           AU.noter(db, { nom: 'Valérie (administratrice)', role: 'admin' }, 'Connexion');
           return redirect(res, '/equipe', cookieSession(0));
         }
@@ -2232,6 +2555,43 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (!u) { tries.set('cx' + ip, [...essais, Date.now()]); return send(res, 401, pageConnexion('Courriel ou mot de passe incorrect.')); }
         AU.noter(db, u, 'Connexion');
         return redirect(res, '/equipe', cookieSession(u.id));
+      }
+      if (p === '/equipe/oubli') {
+        if (req.method !== 'POST') return send(res, 200, pageOubliEquipe());
+        const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+        const essais = (tries.get('eo' + ip) || []).filter((t) => t > Date.now() - 3600e3);
+        if (essais.length >= 5) return send(res, 429, pageOubliEquipe(null, 'Trop de demandes d’ici. Réessayez dans une heure.'));
+        tries.set('eo' + ip, [...essais, Date.now()]);
+        const f = await body(req);
+        const c = String(f.courriel || '').trim().toLowerCase();
+        const membre = c ? db.prepare('SELECT * FROM utilisateurs WHERE courriel = ? AND actif = 1').get(c) : null;
+        if (membre) {
+          const t = AU.inviter(db, { nom: membre.nom, courriel: membre.courriel, role: membre.role });
+          A.oubliEquipe(membre.courriel, membre.nom.split(' ')[0], lienInvitation(t), '7 jours').catch(() => {});
+          AU.noter(db, membre, 'Mot de passe oublié : lien envoyé');
+        } else if (c && c === ADMIN_COURRIEL()) {
+          const t = crypto.randomBytes(24).toString('base64url');
+          setSetting(db, 'admin_reinit', { h: shaT(t), exp: Date.now() + 3600e3 });
+          A.oubliEquipe(ADMIN_COURRIEL(), 'Valérie', `${BASE_URL()}/equipe/reinit?t=${t}`).catch(() => {});
+          AU.noter(db, { nom: 'Valérie (administratrice)', role: 'admin' }, 'Mot de passe oublié : lien envoyé');
+        }
+        return send(res, 200, pageOubliEquipe('Si ce courriel a un accès à l’espace équipe, un lien part dans quelques minutes.'));
+      }
+      if (p === '/equipe/reinit') {
+        const valide = (t) => { const r = settings(db).admin_reinit; return !!(t && r && r.h === shaT(t) && r.exp > Date.now()); };
+        const perime = () => send(res, 410, pageOubliEquipe(null, 'Ce lien n’est plus valide. Demandez-en un nouveau.'));
+        if (req.method === 'POST') {
+          const f = await body(req);
+          if (!valide(f.t)) return perime();
+          const m = String(f.mdp || '');
+          if (m.length < 10 || m !== f.mdp2) return send(res, 400, pageReinitEquipe(f.t, m.length < 10 ? 'Au moins 10 caractères.' : 'Les deux mots de passe ne sont pas pareils.'));
+          setSetting(db, 'admin_hash', AU.hacher(m));
+          setSetting(db, 'admin_reinit', null);
+          AU.noter(db, { nom: 'Valérie (administratrice)', role: 'admin' }, 'Nouveau mot de passe choisi');
+          return redirect(res, '/equipe', cookieSession(0));
+        }
+        const t = url.searchParams.get('t') || '';
+        return valide(t) ? send(res, 200, pageReinitEquipe(t)) : perime();
       }
       if (p === '/equipe/invitation') {
         const t = url.searchParams.get('t') || '';
@@ -2404,7 +2764,9 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           return redirect(res, `/equipe/prospects/fiche?id=${Number(f.id)}&ok=${encodeURIComponent('Note ajoutée.')}`);
         }
         if (p === '/equipe/prospects/suivi' && req.method === 'POST') {
-          const f = req._f; PR.changerSuivi(db, Number(f.id), f);
+          const f = req._f;
+          if (f.assigne_choix !== undefined) f.assigne = f.assigne_choix === '__autre' ? String(f.assigne_autre || '').trim().slice(0, 60) : f.assigne_choix;
+          PR.changerSuivi(db, Number(f.id), f);
           return redirect(res, `/equipe/prospects/fiche?id=${Number(f.id)}&ok=${encodeURIComponent('Suivi enregistré.')}`);
         }
         if (p === '/equipe/prospects/importer' && req.method === 'GET') return send(res, 200, pageImportProspects(null));
@@ -2615,6 +2977,47 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           let au = ok(url.searchParams.get('au')) ? url.searchParams.get('au') : L.addDays(du, 13);
           if (au < du) au = du;
           return send(res, 200, pageCuisine(du, au));
+        }
+        // V6.2 : onglet Clients
+        if (p === '/equipe/clients') return send(res, 200, pageClients(url.searchParams.get('q') || ''));
+        if (p === '/equipe/clients/fiche') return send(res, 200, pageFicheClient(String(url.searchParams.get('k') || ''), url.searchParams.get('ok'), url.searchParams.get('err')));
+        if (p === '/equipe/clients/voir') return send(res, 200, pageApercuClient(String(url.searchParams.get('k') || '')));
+        if (p === '/equipe/clients/ajuster' && req.method === 'POST') {
+          const f = await body(req);
+          const k = String(f.k || '');
+          const a = db.prepare('SELECT * FROM achats WHERE id = ?').get(Number(f.achat));
+          if (!a || !CL.dossier(db, k, AC).achats.some((x) => x.id === a.id)) return redirect(res, '/equipe/clients');
+          try { CL.ajuster(db, a.id, f.type, f.quantite, f.note, moi && moi.nom ? String(moi.nom).split(' ')[0] : null); } catch (e) {
+            return redirect(res, `/equipe/clients/fiche?k=${encodeURIComponent(k)}&err=${encodeURIComponent(e.message)}`);
+          }
+          return redirect(res, `/equipe/clients/fiche?k=${encodeURIComponent(k)}&ok=${encodeURIComponent('Enregistré.')}`);
+        }
+        if (p === '/equipe/clients/living') {
+          if (req.method !== 'POST') return send(res, 200, pageLiving(url.searchParams.get('ok')));
+          const f = await body(req);
+          const txt = (k, n) => String(f[k] || '').trim().slice(0, n);
+          setSetting(db, 'living_contenu', {
+            enseignement_titre: txt('enseignement_titre', 120), enseignement_texte: txt('enseignement_texte', 1500), enseignement_lien: txt('enseignement_lien', 500),
+            live_quand: txt('live_quand', 120), live_lien: txt('live_lien', 500),
+            meditations: String(f.meditations || '').split('\n').map((l) => l.split('|').map((x) => x.trim())).filter((x) => x[0]).slice(0, 20).map(([titre, lien]) => ({ titre: titre.slice(0, 120), lien: (lien || '').slice(0, 500) })),
+          });
+          return redirect(res, '/equipe/clients/living?ok=' + encodeURIComponent('Contenu Living enregistré.'));
+        }
+        if (p === '/equipe/operations/ajouter' && req.method === 'POST') {
+          const f = await body(req);
+          const d = /^\d{4}-\d{2}-\d{2}$/.test(f.date || '') ? f.date : null;
+          const titre = String(f.titre || '').trim().slice(0, 120);
+          if (!d || !titre) return redirect(res, `/equipe?date=${d || L.today()}&ok=${encodeURIComponent('Indiquez la date et quoi.')}`);
+          const heure = /^\d{2}:\d{2}$/.test(f.heure || '') ? f.heure : null;
+          const qui = moi && moi.nom ? String(moi.nom).split(' ')[0].replace(/\(.*\)/, '').trim() : null;
+          db.prepare('INSERT INTO operations (date, heure, titre, note, qui) VALUES (?, ?, ?, ?, ?)').run(d, heure, titre, String(f.note || '').trim().slice(0, 1000) || null, qui);
+          return redirect(res, `/equipe?date=${d}&ok=${encodeURIComponent('Opération ajoutée à cette journée.')}`);
+        }
+        if (p === '/equipe/operations/retirer' && req.method === 'POST') {
+          const f = await body(req);
+          db.prepare('DELETE FROM operations WHERE id = ?').run(Number(f.id) || 0);
+          const d = /^\d{4}-\d{2}-\d{2}$/.test(f.date || '') ? f.date : L.today();
+          return redirect(res, `/equipe?date=${d}&ok=${encodeURIComponent('Opération retirée.')}`);
         }
         if (p === '/equipe/jour' && req.method === 'POST') {
           const f = await body(req);

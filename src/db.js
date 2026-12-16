@@ -120,6 +120,10 @@ function open(file) {
   for (const p of DEFAULT_PRODUITS) ip2.run(p.handle, p.nom, p.compte_place, p.nuit);
   // Heure ou bloc choisi (Découverte, Exploration)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'plage'").get()) db.exec('ALTER TABLE reservations ADD COLUMN plage TEXT');
+  require('./clients').init(db);
+  // V6.2 (Mélanie, 14 déc. 2026) : opérations du jour qui ne sont ni des soins ni des parcours (ex. ramonage), avec une heure et une note
+  db.exec(`CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, heure TEXT, titre TEXT NOT NULL, note TEXT, qui TEXT, cree_le TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE INDEX IF NOT EXISTS idx_ops_date ON operations(date);`);
   // V5 (Valérie, 13 déc. 2026) : on garde la trace des annulations et des absences pour les statistiques
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_le TEXT');
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_par'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_par TEXT');

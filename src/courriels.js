@@ -119,6 +119,63 @@ Pour amorcer ton expérience en douceur avant même ton arrivée, voici une méd
   nuit: { nom: 'Anciens forfaits avec soin nocturne', sujet: '✨ Ton parcours chez Ankhora est confirmé !', corps: nocturne('{{parcours}}') },
 };
 
+// V6.2 (Valérie, 13 déc. 2026) : les courriels des ambassadrices et de Mon espace, modifiables comme les confirmations.
+// Ils partent toujours (pas de case « Activé ») : le texte modifié ici remplace le texte d'origine.
+const SPECIAUX = {
+  amb_bienvenue: { nom: 'Ambassadrice · Bienvenue', sujet: 'Bienvenue parmi les ambassadeurs d’Ankhora',
+    variables: { prenom: 'Prénom', code: 'Son code', lien_partage: 'Son lien à partager', lien_portail: 'Lien de son espace' },
+    corps: `Bonjour {{prenom}},
+
+Merci de faire rayonner Ankhora. Ton espace ambassadeur est prêt.
+
+## Ton lien à partager
+**{{lien_partage}}**
+
+Ton code : **{{code}}**
+
+Chaque fois qu’une personne achète par ton lien, 10 % de son achat devient des points pour ton prochain reset. Un point vaut un dollar. Dès 10 points, tu les échanges contre un rabais dans ton espace.
+
+[bouton: Ouvrir mon espace]({{lien_portail}})
+
+Pour y entrer, utilise ton courriel et le mot de passe choisi à l’inscription. Tu l’as oublié ? Sur la page de connexion, clique sur « Mot de passe oublié ».
+
+Tes points sont valables sur nos parcours, nos soins nocturnes et Momentum. Les soins de bio-optimisation, offerts en supplément, ne sont pas inclus.
+
+À très bientôt,
+L’équipe Ankhora` },
+  amb_oubli: { nom: 'Ambassadrice · Mot de passe oublié', sujet: 'Ton nouveau mot de passe ambassadeur',
+    variables: { prenom: 'Prénom', lien: 'Lien pour choisir le mot de passe (24 h)' },
+    corps: `Bonjour {{prenom}},
+
+Tu as demandé à choisir un nouveau mot de passe pour ton espace ambassadeur. Ce lien est valable 24 heures.
+
+[bouton: Choisir mon mot de passe]({{lien}})
+
+Ce n’est pas toi ? Ignore ce courriel : ton mot de passe actuel reste le même.
+
+L’équipe Ankhora` },
+  client_acces: { nom: 'Mon espace · Créer son compte ou nouveau mot de passe', sujet: 'Votre espace Ankhora',
+    variables: { lien: 'Lien pour choisir le mot de passe (24 h)' },
+    corps: `Bonjour,
+
+Voici votre lien pour choisir votre mot de passe et entrer dans votre espace Ankhora. Vous y verrez vos forfaits, ce qu’il vous reste à vivre et vos prochaines visites. Ce lien est valable 24 heures.
+
+[bouton: Choisir mon mot de passe]({{lien}})
+
+Vous n’avez rien demandé ? Ignorez ce courriel : rien ne change.
+
+L’équipe Ankhora` },
+};
+const estSpecial = (cle) => Boolean(SPECIAUX[cle]);
+const variablesPour = (cle) => (SPECIAUX[cle] ? SPECIAUX[cle].variables : VARIABLES);
+/** { sujet, html } d'un courriel spécial, avec le texte tel que modifié dans l'onglet Courriels */
+function special(db, cle, v) {
+  const m = modele(db, cle);
+  if (!m) return null;
+  const sujet = remplir(m.sujet, v);
+  return { sujet, html: page(sujet, enHtml(remplir(m.corps, v))) };
+}
+
 function init(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS courriels (
     cle TEXT PRIMARY KEY, nom TEXT NOT NULL, sujet TEXT NOT NULL, corps TEXT NOT NULL, actif INTEGER NOT NULL DEFAULT 0,
@@ -126,13 +183,16 @@ function init(db) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'confirmation_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN confirmation_le TEXT');
   const ins = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps) VALUES (?, ?, ?, ?)');
   for (const [k, d] of Object.entries(DEFAUTS)) ins.run(k, d.nom, d.sujet, d.corps);
+  const insS = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps, actif) VALUES (?, ?, ?, ?, 1)');
+  for (const [k, d] of Object.entries(SPECIAUX)) insS.run(k, d.nom, d.sujet, d.corps);
 }
-function liste(db) { return db.prepare('SELECT * FROM courriels').all().sort((a, b) => Object.keys(DEFAUTS).indexOf(a.cle) - Object.keys(DEFAUTS).indexOf(b.cle)); }
+function liste(db) { const o = [...Object.keys(DEFAUTS), ...Object.keys(SPECIAUX)]; return db.prepare('SELECT * FROM courriels').all().sort((a, b) => o.indexOf(a.cle) - o.indexOf(b.cle)); }
 function modele(db, cle) { return db.prepare('SELECT * FROM courriels WHERE cle = ?').get(cle); }
 function enregistrer(db, cle, { sujet, corps, actif }, qui) {
+  if (estSpecial(cle)) actif = true;
   db.prepare("UPDATE courriels SET sujet = ?, corps = ?, actif = ?, maj_le = datetime('now'), maj_par = ? WHERE cle = ?").run(String(sujet).slice(0, 200), String(corps).slice(0, 20000), actif ? 1 : 0, qui || null, cle);
 }
-function remettre(db, cle) { const d = DEFAUTS[cle]; if (d) db.prepare('UPDATE courriels SET sujet = ?, corps = ? WHERE cle = ?').run(d.sujet, d.corps, cle); }
+function remettre(db, cle) { const d = DEFAUTS[cle] || SPECIAUX[cle]; if (d) db.prepare('UPDATE courriels SET sujet = ?, corps = ? WHERE cle = ?').run(d.sujet, d.corps, cle); }
 
 /** Le modèle qui va avec une réservation */
 function clePour(res) {
@@ -211,6 +271,7 @@ function composer(db, id, cleForcee, brouillon) {
 const EXEMPLE = {
   prenom: 'Julie', nom: 'Julie Exemple', commande: 'AK1001', date: 'samedi 9 janvier 2027', date_depart: 'dimanche 10 janvier 2027', heure: '10 h',
   parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
+  code: 'JULIEX7K', lien_partage: 'https://reservations.ankhora.care/a/JULIEX7K', lien_portail: 'https://reservations.ankhora.care/ambassadeur/portail', lien: 'https://reservations.ankhora.care/',
 };
 /** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */
 function apercu(cle, m) {
@@ -219,4 +280,4 @@ function apercu(cle, m) {
   return document(sujet, page(sujet, enHtml(remplir(m.corps, v))));
 }
 
-module.exports = { apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
+module.exports = { special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
