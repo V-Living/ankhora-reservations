@@ -15,6 +15,7 @@ h1{font-size:clamp(32px,5vw,48px)}h2{font-size:26px}h3{font-size:20px}
 .top{background:var(--c);color:var(--s);padding:18px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .top a{color:var(--s);text-decoration:none;font-size:14px;letter-spacing:.12em;text-transform:uppercase}
 .top b{font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:22px;letter-spacing:.2em;text-transform:uppercase}
+.top .logo{height:30px;width:auto;display:block} /* Valérie, 16 déc. 2026 : toujours le logo, jamais le mot Ankhora écrit */
 .top nav{display:flex;gap:18px;flex-wrap:wrap}
 .cherche{flex:1;max-width:420px;display:flex;align-items:center;gap:10px;border:1px solid #4A423C;background:#241E1A;padding:0 14px;color:var(--l)}
 .cherche:focus-within{border-color:var(--e)}
@@ -281,7 +282,7 @@ ${steps}<main class="wrap">${body}</main>
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Ankhora</title><meta name="robots" content="noindex">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,400&display=swap">
-<style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : '<b>Ankhora</b>'}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
+<style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : `<a href="https://ankhora.care" aria-label="Ankhora"><img class="logo" src="${LOGO}" alt="Ankhora"></a>`}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
 }
 
 module.exports = { esc, page, photo, photoEtat };
