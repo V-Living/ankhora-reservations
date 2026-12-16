@@ -536,6 +536,76 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(r.status, 303, 'mot de passe choisi');
   r = await fetch(base + '/equipe/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=MEL%40ankhora.care&motdepasse=unbonmotdepasse' });
   const ckMel = r.headers.get('set-cookie').split(';')[0];
+  // V6.1 : connexion de l'équipe et mot de passe oublié
+  {
+    const form = (o) => ({ method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o).toString() });
+    let h = await (await fetch(base + '/equipe')).text();
+    assert.ok(h.includes('name="identifiant"') && h.includes('autocomplete="off"') && h.includes('href="/equipe/oubli"'), 'connexion : case non remplie par Chrome et lien oublié');
+    r = await fetch(base + '/equipe/connexion', form({ identifiant: '150, Chemin Foster', motdepasse: 'secret' }));
+    assert.strictEqual(r.status, 303, 'une adresse remplie par Chrome est ignorée');
+    r = await fetch(base + '/equipe/connexion', form({ identifiant: 'val@carbonliving.care', motdepasse: 'secret' }));
+    assert.strictEqual(r.status, 303, 'courriel de l’administratrice accepté');
+    h = await (await fetch(base + '/equipe/oubli')).text();
+    assert.ok(h.includes('Recevoir un lien'), 'page mot de passe oublié');
+    r = await fetch(base + '/equipe/oubli', form({ courriel: 'VAL@carbonliving.care' }));
+    h = await r.text();
+    assert.ok(r.status === 200 && h.includes('un lien part'), 'demande admin');
+    const { settings: st, setSetting: ss } = require('../src/db');
+    const ar = st(db2).admin_reinit;
+    assert.ok(ar && ar.exp > Date.now() + 50 * 60e3 && ar.exp < Date.now() + 70 * 60e3, 'lien admin valable une heure');
+    h = await (await fetch(base + '/equipe/oubli', form({ courriel: 'inconnu@ex.com' }))).text();
+    assert.ok(h.includes('un lien part'), 'même réponse pour un inconnu');
+    const crypto = require('crypto');
+    const tk = 'jetontestadmin';
+    ss(db2, 'admin_reinit', { h: crypto.createHash('sha256').update(tk).digest('hex'), exp: Date.now() + 3600e3 });
+    r = await fetch(base + '/equipe/reinit?t=mauvais');
+    assert.strictEqual(r.status, 410, 'mauvais lien refusé');
+    h = await (await fetch(base + '/equipe/reinit?t=' + tk)).text();
+    assert.ok(h.includes('Nouveau mot de passe'), 'page nouveau mot de passe');
+    r = await fetch(base + '/equipe/reinit', form({ t: tk, mdp: 'court', mdp2: 'court' }));
+    assert.strictEqual(r.status, 400, '10 caractères minimum');
+    r = await fetch(base + '/equipe/reinit', form({ t: tk, mdp: 'nouveaumotdepasse', mdp2: 'nouveaumotdepasse' }));
+    assert.ok(r.status === 303 && r.headers.get('set-cookie'), 'nouveau mot de passe enregistré, connectée');
+    r = await fetch(base + '/equipe/reinit', form({ t: tk, mdp: 'autremotdepasse', mdp2: 'autremotdepasse' }));
+    assert.strictEqual(r.status, 410, 'lien utilisable une seule fois');
+    r = await fetch(base + '/equipe/connexion', form({ identifiant: '', motdepasse: 'nouveaumotdepasse' }));
+    assert.strictEqual(r.status, 303, 'entre avec le nouveau mot de passe');
+    r = await fetch(base + '/equipe/connexion', form({ identifiant: 'val@carbonliving.care', motdepasse: 'nouveaumotdepasse' }));
+    assert.strictEqual(r.status, 303, 'entre avec son courriel et le nouveau mot de passe');
+    r = await fetch(base + '/equipe/connexion', form({ motdepasse: 'secret' }));
+    assert.strictEqual(r.status, 303, 'le mot de passe de Render marche encore');
+    r = await fetch(base + '/equipe/connexion', form({ motdepasse: 'autremotdepasse' }));
+    assert.strictEqual(r.status, 401, 'mauvais mot de passe refusé');
+    // Membre de l'équipe : le lien d'invitation est renvoyé, son accès et son rôle restent
+    r = await fetch(base + '/equipe/oubli', form({ courriel: 'mel@ankhora.care' }));
+    const mel = db2.prepare("SELECT role, actif, invitation, hash FROM utilisateurs WHERE courriel = 'mel@ankhora.care'").get();
+    assert.ok(mel.invitation && mel.hash && mel.role === 'soutien' && mel.actif === 1, 'membre : lien envoyé, rôle gardé');
+    r = await fetch(base + '/equipe/connexion', form({ identifiant: 'mel@ankhora.care', motdepasse: 'unbonmotdepasse' }));
+    assert.strictEqual(r.status, 303, 'son mot de passe actuel marche encore');
+    h = await (await fetch(base + '/equipe/prospects', { headers: { cookie } })).text();
+    assert.ok(h.includes('tr.reprow:hover>td{background:#F6F1EA;color:#1A1714') && h.includes('.reprow .a{margin-top:4px;font-size:15px;line-height:1.55;color:#1A1714'), 'notes des prospects en texte foncé');
+    // V6.2 : opérations du jour (Mélanie)
+    const dOp = L.addDays(L.today(), 7);
+    r = await post('/equipe/operations/ajouter', { date: dOp, heure: '09:30', titre: 'Ramonage de la cheminée', note: 'Entrée arrière' }, { cookie });
+    assert.strictEqual(r.status, 303, 'opération ajoutée');
+    await post('/equipe/jour', { date: dOp, note: 'Grand ménage du printemps' }, { cookie });
+    h = await (await fetch(`${base}/equipe?date=${dOp}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('À savoir aujourd’hui') && h.includes('Ramonage de la cheminée') && h.includes('>9 h 30<') && h.includes('Entrée arrière') && h.includes('Grand ménage du printemps'), 'opération et note en haut de la journée');
+    assert.ok(h.indexOf('Ramonage de la cheminée') < h.indexOf('Qui vient aujourd’hui'), 'avant les réservations');
+    assert.ok(h.includes('class="opdot"'), 'repère dans la bande des jours');
+    h = await (await fetch(`${base}/equipe/calendrier?du=${dOp}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('class="cal-op">9 h 30 · Ramonage de la cheminée'), 'opération au calendrier');
+    r = await fetch(base + '/equipe/operations/ajouter', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: 'date=' + dOp + '&titre=Test' });
+    assert.strictEqual(r.status, 403, 'accès soutien : lecture seulement');
+    const idOp = db2.prepare("SELECT id FROM operations WHERE titre = 'Ramonage de la cheminée'").get().id;
+    await post('/equipe/operations/retirer', { id: String(idOp), date: dOp }, { cookie });
+    h = await (await fetch(`${base}/equipe?date=${dOp}`, { headers: { cookie } })).text();
+    assert.ok(!h.includes('<div class="op">'), 'opération retirée');
+    await post('/equipe/jour', { date: dOp, note: '' }, { cookie });
+    const AV = require('../src/avis');
+    const co = AV.courrielOubliEquipe('Valérie', 'https://reservations.ankhora.care/equipe/reinit?t=x');
+    assert.ok(co.html.includes('/equipe/reinit?t=x') && co.html.includes('L’équipe Ankhora') && co.html.includes('une heure'), 'courriel mot de passe oublié équipe');
+  }
   html = await (await fetch(base + '/equipe/calendrier', { headers: { cookie: ckMel } })).text();
   assert.ok(html.includes('Accès soutien') && html.includes('cal-d') && !html.includes('/equipe/reglages"'), 'soutien voit le calendrier');
   r = await fetch(base + '/equipe/annuler', { method: 'POST', redirect: 'manual', headers: { cookie: ckMel, 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=1' });
@@ -810,6 +880,120 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     html = await (await fetch(`${base}/equipe`, { headers: { cookie } })).text();
     assert.ok(html.includes(`/equipe?date=${L.addDays(L.today(), -30)}"`), '30 jours passés visibles');
     assert.ok(!html.includes(`/equipe?date=${L.addDays(L.today(), -31)}"`), 'pas plus de 30 jours');
+  }
+
+  // V6.2 : personne assignée choisie dans un menu (Mélanie, Valérie, Juliette, Autre)
+  {
+    const pr = db2.prepare('SELECT id FROM prospects ORDER BY id LIMIT 1').get();
+    assert.ok(pr, 'un prospect pour le test');
+    let h = await (await fetch(`${base}/equipe/prospects/fiche?id=${pr.id}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('name="assigne_choix"') && h.includes('>Juliette</option>') && h.includes('value="__autre"'), 'menu des noms');
+    await post('/equipe/prospects/suivi', { id: String(pr.id), assigne_choix: 'Juliette' }, { cookie });
+    assert.strictEqual(db2.prepare('SELECT assigne FROM prospects WHERE id = ?').get(pr.id).assigne, 'Juliette');
+    await post('/equipe/prospects/suivi', { id: String(pr.id), assigne_choix: '__autre', assigne_autre: 'Ariane' }, { cookie });
+    assert.strictEqual(db2.prepare('SELECT assigne FROM prospects WHERE id = ?').get(pr.id).assigne, 'Ariane', 'Autre : nom écrit');
+    h = await (await fetch(`${base}/equipe/prospects/fiche?id=${pr.id}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('<option value="Ariane" selected>Ariane</option>'), 'un autre nom reste choisi');
+  }
+
+  // V6.2 : Mon espace des clientes, Momentum (stations) et Living (4 + 4 + 8 coachings)
+  {
+    const AC2 = require('../src/achats'); const CL = require('../src/clients');
+    const moi = 'cliente.test@carbonliving.care';
+    const auj = L.today();
+    AC2.enregistrer(db2, { cle: 'ankhora:mom1', ligne_id: 'gid://shopify/LineItem/mom1', source: 'ankhora', numero: 'AK9001', nom: 'Val Test', courriel: moi, libelle: 'Ankhora Momentum · Carte partageable · 10 stations', produit: 'ankhora-momentum', handle: 'ankhora-momentum', variante: '10 stations', quantite: 1, montant: 1200, date_achat: auj });
+    AC2.enregistrer(db2, { cle: 'ankhora:liv1', ligne_id: 'gid://shopify/LineItem/liv1', source: 'ankhora', numero: 'AK9002', nom: 'Val Test', courriel: moi, libelle: 'Ankhora Living · L’abonnement annuel', produit: 'ankhora-living', handle: 'ankhora-living', variante: 'En une fois', quantite: 1, montant: 9000, date_achat: auj });
+    const mom = db2.prepare("SELECT * FROM achats WHERE numero = 'AK9001'").get();
+    const liv = db2.prepare("SELECT * FROM achats WHERE numero = 'AK9002'").get();
+    assert.strictEqual(CL.solde(db2, mom).total, 10, 'carte de 10 stations');
+    assert.strictEqual(CL.echeance(mom), L.addDays(auj, 365), 'valide 12 mois');
+    let lg = CL.lignes(db2, mom);
+    assert.deepStrictEqual(lg.map((x) => [x.handle, x.quantite]), [['ankhora-decouverte', 10], ['ankhora-exploration', 5], ['ankhora-signature', 2]], 'momentum : visites possibles par profondeur');
+    // Une Signature pour 2 personnes avec la carte = 8 stations
+    const dV = L.addDays(auj, 10);
+    db2.prepare("INSERT INTO reservations (date, produit, nom, courriel, commande, ligne_id, personnes, source) VALUES (?, 'ankhora-signature', 'Val Test', ?, 'AK9001', ?, 2, 'client')").run(dV, moi, mom.ligne_id + ':m:ankhora-signature');
+    assert.strictEqual(CL.solde(db2, mom).reste, 2, '10 - 8 = 2 stations');
+    assert.ok(CL.peutReserver(db2, { achat: mom.id, genre: 'momentum', cout: 2 }, 1) && !CL.peutReserver(db2, { achat: mom.id, genre: 'momentum', cout: 4 }, 1), 'contrôle juste avant de réserver');
+    lg = CL.lignes(db2, mom);
+    assert.strictEqual(lg.find((x) => x.handle === 'ankhora-signature').quantite, 2, 'déjà réservée (2) + aucune autre possible');
+    // Living : 4 Signatures, 4 Explorations, 8 coachings, une personne à la fois
+    let sl = CL.solde(db2, liv);
+    assert.deepStrictEqual([sl.compteurs.signature.total, sl.compteurs.exploration.total, sl.compteurs.coaching.total], [4, 4, 8], 'Living 4 + 4 + 8');
+    db2.prepare("INSERT INTO reservations (date, produit, nom, courriel, commande, ligne_id, personnes, source) VALUES (?, 'ankhora-exploration', 'Val Test', ?, 'AK9002', ?, 1, 'client')").run(L.addDays(auj, 1), moi, liv.ligne_id + ':l:exploration');
+    sl = CL.solde(db2, liv);
+    assert.strictEqual(sl.compteurs.exploration.reste, 3, 'une Exploration réservée');
+    assert.ok(CL.lignes(db2, liv).every((x) => x.perso), 'Living : personnel');
+    assert.ok(!CL.peutReserver(db2, { achat: liv.id, genre: 'living', type: 'signature' }, 2), 'Living : pas pour 2 personnes');
+    // La réservation en ligne montre les lignes Momentum
+    const cmd = AC2.trouver(db2, 'AK9001', moi);
+    assert.ok(cmd.lignes.some((l) => /Momentum · .*Découverte/.test(l.titre)), 'lignes Momentum à la réservation');
+    // Compte : lien par courriel seulement si le courriel a des achats
+    assert.strictEqual(CL.lienAcces(db2, 'personne@ex.com'), null, 'pas de compte sans achat');
+    let r2 = await fetch(base + '/mon-espace/acces', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'courriel=' + encodeURIComponent(moi) });
+    let h = await r2.text();
+    assert.ok(h.includes('un lien part'), 'demande du lien');
+    const tk = CL.lienAcces(db2, moi);
+    h = await (await fetch(base + '/mon-espace/mdp?t=' + tk)).text();
+    assert.ok(h.includes('Choisir mon mot de passe'), 'page mot de passe');
+    r2 = await fetch(base + '/mon-espace/mdp', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ t: tk, mdp: 'motdepasse1', mdp2: 'motdepasse1' }).toString() });
+    assert.strictEqual(r2.status, 303, 'compte créé');
+    const ckC = r2.headers.get('set-cookie').split(';')[0];
+    h = await (await fetch(base + '/mon-espace', { headers: { cookie: ckC } })).text();
+    assert.ok(h.includes('Bonjour Val') && h.includes('2 stations restantes') && h.includes('Signatures') && h.includes('Coachings 45 min') && h.includes('AK9002'), 'Mon espace : soldes');
+    assert.ok(h.includes('Mes prochaines visites') && h.includes('>Reporter<'), 'visites à venir et report');
+    // Connexion avec courriel et mot de passe
+    r2 = await fetch(base + '/mon-espace/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ courriel: moi, mdp: 'motdepasse1' }).toString() });
+    assert.strictEqual(r2.status, 303, 'connexion');
+    r2 = await fetch(base + '/mon-espace/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ courriel: moi, mdp: 'mauvais' }).toString() });
+    assert.strictEqual(r2.status, 401, 'mauvais mot de passe');
+    // Réserver depuis Mon espace : ouvre la réservation sans numéro de commande
+    r2 = await fetch(`${base}/mon-espace/reserver?a=${mom.id}`, { headers: { cookie: ckC }, redirect: 'manual' });
+    assert.ok(/\/reserver\/commande\?t=/.test(r2.headers.get('location')), 'réserver sans numéro de commande');
+    r2 = await fetch(`${base}/mon-espace/reserver?a=${mom.id}`, { redirect: 'manual' });
+    assert.strictEqual(r2.headers.get('location'), '/mon-espace', 'réserver demande la connexion');
+    // Reporter : à 3 jours ou plus seulement
+    const loin = db2.prepare("SELECT id FROM reservations WHERE commande = 'AK9001'").get().id;
+    const pres = db2.prepare("SELECT id FROM reservations WHERE commande = 'AK9002'").get().id;
+    await fetch(base + '/mon-espace/reporter', { method: 'POST', redirect: 'manual', headers: { cookie: ckC, 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + pres });
+    assert.strictEqual(db2.prepare('SELECT statut FROM reservations WHERE id = ?').get(pres).statut, 'confirmee', 'à moins de 72 h : pas en ligne');
+    await fetch(base + '/mon-espace/reporter', { method: 'POST', redirect: 'manual', headers: { cookie: ckC, 'content-type': 'application/x-www-form-urlencoded' }, body: 'id=' + loin });
+    assert.strictEqual(db2.prepare('SELECT statut FROM reservations WHERE id = ?').get(loin).statut, 'annulee', 'reportée');
+    assert.strictEqual(CL.solde(db2, mom).reste, 10, 'stations redonnées');
+    // Équipe : onglet Clients, fiche, poinçon, aperçu
+    h = await (await fetch(`${base}/equipe/clients?q=cliente.test`, { headers: { cookie } })).text();
+    assert.ok(h.includes('Val Test') && h.includes('Compte créé'), 'recherche de cliente');
+    h = await (await fetch(`${base}/equipe/clients/fiche?k=${encodeURIComponent(moi)}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('10 stations sur 10') && h.includes('Signatures 4/4') && h.includes('Voir ce que la cliente voit'), 'fiche cliente');
+    await post('/equipe/clients/ajuster', { k: moi, achat: String(mom.id), type: 'stations', quantite: '3', note: 'Visite sur place' }, { cookie });
+    assert.strictEqual(CL.solde(db2, mom).reste, 7, 'poinçon de 3 stations');
+    await post('/equipe/clients/ajuster', { k: moi, achat: String(liv.id), type: 'coaching', quantite: '1' }, { cookie });
+    assert.strictEqual(CL.solde(db2, liv).compteurs.coaching.reste, 7, 'un coaching donné');
+    r2 = await post('/equipe/clients/ajuster', { k: moi, achat: String(mom.id), type: 'stations', quantite: '1' }, { cookie: ckMel });
+    assert.strictEqual(r2.status, 403, 'accès soutien : lecture seulement');
+    h = await (await fetch(`${base}/equipe/clients/voir?k=${encodeURIComponent(moi)}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('Lecture seule') && h.includes('7 stations restantes') && !h.includes('method="post" action="/mon-espace/'), 'ce que voit la cliente, en lecture seule');
+    r2 = await fetch(`${base}/equipe/clients/voir?k=${encodeURIComponent(moi)}`, { redirect: 'manual' });
+    assert.ok(!(await r2.text()).includes('stations restantes'), 'aperçu réservé à l’équipe');
+    // Contenu Living
+    await post('/equipe/clients/living', { enseignement_titre: 'Le système nerveux', live_quand: 'mardi 12 janvier, 19 h', live_lien: 'https://zoom.us/j/123', meditations: 'Respiration du matin | https://exemple.com/m1' }, { cookie });
+    h = await (await fetch(base + '/mon-espace', { headers: { cookie: ckC } })).text();
+    assert.ok(h.includes('Le système nerveux') && h.includes('https://zoom.us/j/123') && h.includes('Respiration du matin'), 'contenu Living dans Mon espace');
+    // Courriels des ambassadrices et de Mon espace, modifiables dans l'onglet Courriels
+    h = await (await fetch(base + '/equipe/courriels', { headers: { cookie } })).text();
+    assert.ok(h.includes('Ambassadrice · Bienvenue') && h.includes('Ambassadrice · Mot de passe oublié') && h.includes('Mon espace · Créer son compte') && h.includes('Part toujours'), 'modèles dans l’onglet Courriels');
+    h = await (await fetch(base + '/equipe/courriels/modifier?cle=amb_bienvenue', { headers: { cookie } })).text();
+    assert.ok(h.includes('{{lien_partage}}') && !h.includes('name="actif"'), 'modèle bienvenue modifiable, sans case Activé');
+    await post('/equipe/courriels/modifier', { cle: 'amb_bienvenue', sujet: 'Bienvenue {{prenom}} !', corps: 'Allo {{prenom}}, ton code : {{code}}\n\nL’équipe Ankhora', faire: 'enregistrer' }, { cookie });
+    {
+      const AVb = require('../src/avis');
+      const cb2 = AVb.courrielBienvenue({ prenom: 'Amélie', code: 'AMEX' }, 'https://x/portail', 'https://x/a/AMEX');
+      assert.ok(cb2.sujet === 'Bienvenue Amélie !' && cb2.html.includes('ton code : AMEX'), 'le texte modifié part');
+      const co2 = AVb.courrielOubli({ prenom: 'Amélie' }, 'https://x/mdp?t=1');
+      assert.ok(co2.html.includes('https://x/mdp?t=1') && co2.html.includes('24 heures'), 'mot de passe oublié par le modèle');
+    }
+    const AV = require('../src/avis');
+    const ca = AV.courrielAccesClient('https://reservations.ankhora.care/mon-espace/mdp?t=x');
+    assert.ok(ca.html.includes('L’équipe Ankhora') && ca.html.includes('/mon-espace/mdp?t=x'), 'courriel d’accès');
   }
 
   srv.close();
