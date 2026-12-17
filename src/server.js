@@ -2010,6 +2010,18 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
   }
   /** Peut-on reporter en ligne ? Seulement à 3 jours ou plus de la visite (la politique retient 25 % à moins de 72 h). */
   const reportable = (v) => Math.round((Date.parse(v.date) - Date.parse(L.today())) / 864e5) >= 3;
+  const RECUS_URL = 'https://shopify.com/70548947114/account/orders';
+  function commandes(achats) {
+    const par = new Map();
+    for (const a of achats) {
+      const k = a.numero || '—';
+      if (!par.has(k)) par.set(k, { numero: k, date: a.date_achat || '', lignes: [], montant: 0, annule: true });
+      const c = par.get(k); c.lignes.push(a.libelle || a.produit_nom || 'Achat'); c.montant += Number(a.montant) || 0; if (a.statut !== 'annule') c.annule = false;
+    }
+    const liste = [...par.values()];
+    if (!liste.length) return '<p class="muted" style="margin:0">Aucune commande pour l’instant.</p>';
+    return `<div class="tscroll"><table><thead><tr><th>Date</th><th>Commande</th><th>Achat</th><th>Montant</th></tr></thead><tbody>${liste.map((c) => `<tr><td>${esc(c.date || '—')}</td><td>${esc(c.numero)}</td><td>${c.lignes.map(esc).join('<br>')}${c.annule ? '<br><span class="muted">annulée</span>' : ''}</td><td>${c.montant ? esc(argent(c.montant)) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+  }
   function pageEspace(d, msg, { apercu = false } = {}) {
     const prenom = esc(String(d.nom || '').split(' ')[0] || 'à vous');
     const actifs = d.achats.filter((a) => a.genre !== 'carte' && a.statut !== 'annule');
@@ -2030,7 +2042,11 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       <p class="lbl" style="margin-top:22px">Mes prochaines visites</p>
       <div class="card">${d.aVenir.length ? d.aVenir.map((v) => visite(v, true)).join('') : '<p class="muted" style="margin:0">Aucune visite à venir.</p>'}
         <p class="esp-pol" style="margin-top:12px">Politique de report : à 3 jours ou plus, vous reportez vous-même ici, sans frais. Avec moins de 72 h d’avis, 25 % de la valeur est retenue ; moins de 48 h, 50 % ; moins de 24 h, 100 %. Pour un report à moins de 72 h, appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p></div>
-      ${d.passees.length ? `<p class="lbl" style="margin-top:22px">Mes visites passées</p><div class="card">${d.passees.slice(0, 30).map((v) => visite(v, false)).join('')}</div>` : ''}`,
+      ${d.passees.length ? `<p class="lbl" style="margin-top:22px">Mes visites passées</p><div class="card">${d.passees.slice(0, 30).map((v) => visite(v, false)).join('')}</div>` : ''}
+      <p class="lbl" style="margin-top:22px">Mes commandes</p>
+      <div class="card recus">${commandes(d.achats)}
+        <p class="muted" style="margin-top:12px">Pour télécharger un reçu ou une facture, ouvrez Mes reçus d’achat. Vous y entrez avec le courriel de vos achats et un code reçu par courriel.</p>
+        <a class="btn btn--line" href="${RECUS_URL}" target="_blank" rel="noopener">Mes reçus d’achat</a></div>`,
     { hero: { ...heroEspace, title: `Bonjour ${prenom}`, sub: 'Vos forfaits, vos visites et ce qu’il vous reste à vivre.' } });
   }
   function pageConnexionClient(err, ok) {
