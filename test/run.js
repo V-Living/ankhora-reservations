@@ -181,6 +181,15 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   let nv = await (await fetch(base + '/equipe/nouveautes?depuis=1', { headers: { cookie } })).json();
   assert.ok(nv.max >= 2 && nv.nouvelles.length >= 1 && nv.nouvelles[0].commande, 'nouveautés');
   assert.ok(nv.nouvelles.some((n) => n.soins.includes('Crânio') && n.repas.includes('Dîner')), 'détails complets');
+  // V6.7 : avis « Nouvel achat » pour les commandes ankhora.care
+  nv = await (await fetch(base + '/equipe/nouveautes?depuis=1&achat=0', { headers: { cookie } })).json();
+  const ma = nv.max_achat;
+  db2.prepare("INSERT INTO achats (cle, source, numero, nom, libelle, produit, quantite, date_achat, statut, ligne_id) VALUES ('test-avis-1', 'ankhora', 'AK9101', 'Avis Exemple', 'Parcours Exploration', 'exploration', 1, '2026-12-17', 'actif', 'test-avis-1')").run();
+  nv = await (await fetch(base + '/equipe/nouveautes?depuis=1&achat=' + ma, { headers: { cookie } })).json();
+  assert.ok(nv.achats.length === 1 && nv.achats[0].numero === 'AK9101' && nv.achats[0].achat.includes('Exploration') && nv.max_achat > ma, 'avis nouvel achat');
+  nv = await (await fetch(base + '/equipe/nouveautes?depuis=1&achat=' + nv.max_achat, { headers: { cookie } })).json();
+  assert.strictEqual(nv.achats.length, 0, 'un achat déjà vu ne revient pas');
+  db2.prepare("DELETE FROM achats WHERE cle = 'test-avis-1'").run();
   r = await fetch(base + '/equipe/apercu', { headers: { cookie }, redirect: 'manual' });
   const ta = new URL(r.headers.get('location'), base).searchParams.get('t');
   const avant = db2.prepare('SELECT COUNT(*) n FROM reservations').get().n;
@@ -491,6 +500,8 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   assert.strictEqual(r.status, 303, 'lien du courriel : ouvre le parcours');
   r = await fetch(`${base}/reserver?commande=AK0901&courriel=autre@x.ca`, { redirect: 'manual' });
   assert.strictEqual(r.status, 200, 'mauvais courriel : formulaire');
+  r = await fetch(`${base}/reserver`, { redirect: 'manual' });
+  assert.strictEqual(r.status, 200, 'V6.7 : la page « Réserver ma journée » reste (Val, 17 déc.)');
   r = await post('/reserver/confirmer', { t: te, l: '0', date: '2099-01-01', etat: 'Calme & Régulation' });
   assert.strictEqual(r.status, 400, 'date après l’échéance refusée');
 
@@ -972,6 +983,15 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.strictEqual(CL.solde(db2, liv).compteurs.coaching.reste, 7, 'un coaching donné');
     r2 = await post('/equipe/clients/ajuster', { k: moi, achat: String(mom.id), type: 'stations', quantite: '1' }, { cookie: ckMel });
     assert.strictEqual(r2.status, 403, 'accès soutien : lecture seulement');
+    // V6.6 : courriel préparé depuis la fiche, modifiable, avec l'achat rempli
+    h = await (await fetch(`${base}/equipe/clients/fiche?k=${encodeURIComponent(moi)}`, { headers: { cookie } })).text();
+    assert.ok(h.includes('Préparer le courriel') && h.includes('Après l’achat · Comment réserver'), 'fiche : envoyer un courriel');
+    h = await (await fetch(`${base}/equipe/clients/courriel?k=${encodeURIComponent(moi)}&modele=apres_achat&numero=AK9001`, { headers: { cookie } })).text();
+    assert.ok(h.includes('AK9001') && h.includes('Momentum') && h.includes('/mon-espace') && h.includes('Envoyer le courriel') && h.includes(moi), 'courriel Après l’achat prérempli');
+    h = await (await post('/equipe/clients/courriel', { k: moi, modele: 'libre', courriel: moi, sujet: 'Un petit mot', corps: 'Bonjour Val,\n\nMot changé à la main.', faire: 'apercu' }, { cookie })).text();
+    assert.ok(h.includes('Mot changé à la main') && h.includes('Un petit mot'), 'aperçu du courriel modifié');
+    r2 = await post('/equipe/clients/courriel', { k: moi, modele: 'libre', courriel: moi, sujet: 'Un petit mot', corps: 'Bonjour', faire: 'envoyer' }, { cookie });
+    assert.strictEqual(r2.status, 502, 'sans Klaviyo (tests) : le courriel ne part pas et on le dit');
     h = await (await fetch(`${base}/equipe/clients/voir?k=${encodeURIComponent(moi)}`, { headers: { cookie } })).text();
     assert.ok(h.includes('Lecture seule') && h.includes('7 stations restantes') && !h.includes('method="post" action="/mon-espace/'), 'ce que voit la cliente, en lecture seule');
     r2 = await fetch(`${base}/equipe/clients/voir?k=${encodeURIComponent(moi)}`, { redirect: 'manual' });
@@ -996,6 +1016,43 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     const AV = require('../src/avis');
     const ca = AV.courrielAccesClient('https://reservations.ankhora.care/mon-espace/mdp?t=x');
     assert.ok(ca.html.includes('L’équipe Ankhora') && ca.html.includes('/mon-espace/mdp?t=x'), 'courriel d’accès');
+  }
+
+  // V6.5 : les achats les plus récents en haut, l'ancien stock sans date à la fin
+  {
+    const AC = require('../src/achats');
+    const dbo = open(':memory:');
+    AC.enregistrer(dbo, { cle: 'ancien:X1', source: 'ancien', numero: 'CL0001', nom: 'Sans date', libelle: 'Essentiel', produit: 'ankhora-signature' });
+    AC.enregistrer(dbo, { cle: 'ankhora:1', source: 'ankhora', numero: '#AK1001', nom: 'Une', libelle: 'Parcours Exploration', produit: 'ankhora-exploration', date_achat: '2026-12-16' });
+    AC.enregistrer(dbo, { cle: 'ankhora:2', source: 'ankhora', numero: '#AK1002', nom: 'Deux', libelle: 'Parcours Immersion', produit: 'ankhora-immersion', date_achat: '2026-12-17' });
+    const ordre = AC.lister(dbo, {}).rows.map((r) => r.numero);
+    assert.deepStrictEqual(ordre, ['AK1002', 'AK1001', 'CL0001'], 'achats : plus récents en haut, sans date à la fin');
+  }
+
+  // V6.6 : « Après l'achat » envoyé par le tableau, une seule fois par commande, jamais pour les commandes d'avant
+  {
+    const AC = require('../src/achats'); const E = require('../src/envois'); const C = require('../src/courriels');
+    const dbe = open(':memory:'); C.init(dbe);
+    AC.enregistrer(dbe, { cle: 'ankhora:a1', source: 'ankhora', numero: '#AK1001', nom: 'Sam Avant', courriel: 'avant@x.ca', libelle: 'Parcours Exploration · Recharge & Vitalité', produit: 'ankhora-exploration', date_achat: '2026-12-16' });
+    const partis = [];
+    const facteur = async (courriel, cle, c) => { partis.push({ courriel, cle, c }); return true; };
+    let r = await E.apresAchat(dbe, C, facteur);
+    assert.strictEqual(partis.length, 0, 'première fois : les commandes déjà là ne reçoivent rien');
+    AC.enregistrer(dbe, { cle: 'ankhora:a3', source: 'ankhora', numero: '#AK1003', nom: 'Nora Nouvelle', courriel: 'nora@x.ca', libelle: 'Parcours Signature · Calme', produit: 'ankhora-signature', date_achat: '2026-12-18' });
+    AC.enregistrer(dbe, { cle: 'ankhora:a4', source: 'ankhora', numero: '#AK1004', nom: 'Cadeau Seul', courriel: 'cadeau@x.ca', libelle: 'Carte cadeau 200 $', produit: 'carte-cadeau', date_achat: '2026-12-18' });
+    r = await E.apresAchat(dbe, C, facteur);
+    assert.deepStrictEqual(partis.map((x) => x.courriel), ['nora@x.ca'], 'nouvelle commande : un courriel, pas pour la carte cadeau seule');
+    assert.ok(partis[0].c.html.includes('AK1003') && partis[0].c.html.includes('Parcours Signature') && partis[0].c.html.includes('Bonjour Nora') && partis[0].c.html.includes('Ouvrir Mon espace') && partis[0].c.html.includes('L’équipe Ankhora'), 'courriel rempli avec l’achat');
+    await E.apresAchat(dbe, C, facteur);
+    assert.strictEqual(partis.length, 1, 'jamais deux fois la même commande');
+    C.enregistrer(dbe, 'apres_achat', { ...C.modele(dbe, 'apres_achat'), corps: 'Bonjour {{prenom}}, texte changé. {{commande}}', actif: false }, 'Val');
+    AC.enregistrer(dbe, { cle: 'ankhora:a5', source: 'ankhora', numero: '#AK1005', nom: 'Eve', courriel: 'eve@x.ca', libelle: 'Parcours Découverte', produit: 'ankhora-decouverte', date_achat: '2026-12-19' });
+    await E.apresAchat(dbe, C, facteur);
+    assert.strictEqual(partis.length, 1, 'modèle désactivé : rien ne part');
+    C.enregistrer(dbe, 'apres_achat', { ...C.modele(dbe, 'apres_achat'), actif: true }, 'Val');
+    await E.apresAchat(dbe, C, facteur);
+    assert.ok(partis.length === 2 && partis[1].c.html.includes('texte changé') && partis[1].c.html.includes('AK1005'), 'le texte modifié dans l’onglet Courriels est celui qui part');
+    assert.ok(E.historique(dbe, 'nora@x.ca').length === 1, 'historique de la cliente');
   }
 
   srv.close();
