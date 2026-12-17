@@ -264,13 +264,13 @@ async function synchroniser(db, client, source, depuis) {
   do {
     const d = await client.gql(`query($q:String!,$a:String){ orders(first:50, after:$a, sortKey:CREATED_AT, query:$q){ pageInfo{ hasNextPage endCursor } nodes{
         name email phone createdAt cancelledAt billingAddress{ firstName lastName phone } shippingAddress{ firstName lastName phone }
-        lineItems(first:50){ nodes{ id title variantTitle quantity vendor ${source === 'carbon' ? '' : 'product{ handle }'} originalTotalSet{ shopMoney{ amount } } } } } } }`,
+        lineItems(first:50){ nodes{ id title variantTitle quantity vendor originalTotalSet{ shopMoney{ amount } } } } } } }`,
     { q: `created_at:>=${depuis}`, a: after });
     for (const o of d.orders.nodes) {
       // Seulement la permission « lire les commandes » : le nom vient de l'adresse de la commande, pas de la fiche client
       const c = o.billingAddress || o.shippingAddress || {};
       for (const l of o.lineItems.nodes) {
-        const handle = l.product && l.product.handle;
+        const handle = source === 'carbon' ? null : require('./shopify').handleDuTitre(l.title);
         let produit = handle && L.produit(db, handle) ? handle : null;
         if (source === 'carbon') {
           if (!ESTANKHORA.test(plat([/ankhora/i.test(l.vendor || '') ? 'ankhora' : '', l.title, l.variantTitle, handle].join(' ')))) continue;

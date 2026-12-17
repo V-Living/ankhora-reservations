@@ -2318,14 +2318,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
               const dta = await shopify.gql(`query($q:String!,$a:String){ orders(first:50, after:$a, sortKey:CREATED_AT, query:$q){ pageInfo{ hasNextPage endCursor } nodes{
                 name createdAt cancelledAt displayFinancialStatus retailLocation{ name } totalTipReceivedSet{ shopMoney{ amount } }
                 refunds{ createdAt totalRefundedSet{ shopMoney{ amount } } }
-                lineItems(first:100){ nodes{ title variantTitle quantity vendor product{ productType } originalTotalSet{ shopMoney{ amount } } totalDiscountSet{ shopMoney{ amount } } } } } } }`,
+                lineItems(first:100){ nodes{ title variantTitle quantity vendor originalTotalSet{ shopMoney{ amount } } totalDiscountSet{ shopMoney{ amount } } } } } } }`,
               { q: `source_name:pos created_at:>=${du}T00:00:00-05:00 created_at:<=${au}T23:59:59-05:00`, a: after });
               for (const o of dta.orders.nodes) {
                 const [d, h] = tz(o.createdAt);
                 const rembourse = o.refunds.length ? `remboursée ${o.refunds.map((r) => tz(r.createdAt)[0] + ' ' + r.totalRefundedSet.shopMoney.amount).join(' ; ')}` : '';
                 const statut = o.cancelledAt ? 'annulée' : rembourse || 'payée';
                 const lieu = (o.retailLocation || {}).name || '';
-                for (const l of o.lineItems.nodes) out.push([d, h, o.name, l.title, l.variantTitle || '', l.vendor || '', (l.product || {}).productType || '', l.quantity, l.originalTotalSet.shopMoney.amount, l.totalDiscountSet.shopMoney.amount, statut, lieu]);
+                for (const l of o.lineItems.nodes) out.push([d, h, o.name, l.title, l.variantTitle || '', l.vendor || '', '', l.quantity, l.originalTotalSet.shopMoney.amount, l.totalDiscountSet.shopMoney.amount, statut, lieu]);
                 const tip = Number(o.totalTipReceivedSet.shopMoney.amount);
                 if (tip) out.push([d, h, o.name, 'Pourboire', '', '', '', 1, tip.toFixed(2), '0.00', statut, lieu]);
               }

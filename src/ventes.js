@@ -47,19 +47,19 @@ async function synchroniser(db, gql, depuis, tz = 'America/Toronto') {
       pageInfo { hasNextPage endCursor }
       nodes { name createdAt sourceName cancelledAt displayFinancialStatus email customAttributes { key value }
         currentSubtotalPriceSet { shopMoney { amount } } currentTotalPriceSet { shopMoney { amount } } totalRefundedSet { shopMoney { amount } }
-        retailLocation { name } customer { displayName } billingAddress { firstName lastName }
-        lineItems(first: 50) { nodes { title variantTitle quantity vendor product { handle productType } discountedTotalSet { shopMoney { amount } } } } } } }`,
+        retailLocation { name } billingAddress { firstName lastName }
+        lineItems(first: 50) { nodes { title variantTitle quantity vendor discountedTotalSet { shopMoney { amount } } } } } } }`,
     { q: `created_at:>=${depuis}`, after });
     const o = d.orders;
     for (const x of o.nodes) {
       const lignes = x.lineItems.nodes.map((l) => {
-        const y = { titre: l.title, variante: l.variantTitle || '', quantite: l.quantity, vendor: l.vendor || '', handle: l.product ? l.product.handle : '', montant: Number(l.discountedTotalSet.shopMoney.amount) || 0 };
+        const y = { titre: l.title, variante: l.variantTitle || '', quantite: l.quantity, vendor: l.vendor || '', handle: require('./shopify').handleDuTitre(l.title) || '', montant: Number(l.discountedTotalSet.shopMoney.amount) || 0 };
         y.categorie = categorie(y);
         return y;
       });
       const b = x.billingAddress || {};
       up.run(x.name.replace('#', ''), x.createdAt, fmtJour(x.createdAt, tz), x.sourceName === 'pos' ? 'caisse' : 'en ligne',
-        (x.customer && x.customer.displayName) || [b.firstName, b.lastName].filter(Boolean).join(' ') || '', x.retailLocation ? x.retailLocation.name : '',
+        [b.firstName, b.lastName].filter(Boolean).join(' ') || '', x.retailLocation ? x.retailLocation.name : '',
         Number(x.currentSubtotalPriceSet.shopMoney.amount) || 0, Number(x.currentTotalPriceSet.shopMoney.amount) || 0, Number(x.totalRefundedSet.shopMoney.amount) || 0,
         x.cancelledAt ? 1 : 0, x.displayFinancialStatus || '', JSON.stringify(lignes), String(x.email || '').trim().toLowerCase() || null, codeAmbassadeur(x.customAttributes) || null);
       n++;

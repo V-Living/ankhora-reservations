@@ -39,6 +39,31 @@ function client(prefix) {
 }
 
 const ankhora = client('SHOPIFY');
+
+// L'app « Ankhora Réservations » n'a que la permission « lire les commandes » (pas read_products ni read_customers).
+// On ne demande donc jamais les champs product ni customer : le handle du produit se déduit du titre de la ligne.
+// (17 déc. 2026 : le champ product.handle faisait échouer toute la synchro ankhora.care avec « Access denied … read_products ».)
+const plat = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[’']/g, "'").replace(/\s+/g, ' ').trim();
+const TITRES = {
+  'parcours decouverte': 'ankhora-decouverte', 'parcours exploration': 'ankhora-exploration', 'parcours signature': 'ankhora-signature',
+  'parcours immersion': 'ankhora-immersion', 'vip ankhora · une journee et demie': 'parcours-alta-vip',
+  'ankhora momentum · carte partageable': 'ankhora-momentum', "ankhora living · l'abonnement annuel": 'ankhora-living',
+  'ankhora living · offre sur place': 'ankhora-living-sur-place', "soin nocturne d'integration · ajout a un parcours": 'ankhora-nuit',
+  'soin de bio-optimisation': 'ankhora-soin', 'coffret decouverte · offrir un etat': 'ankhora-coffret-decouverte',
+  'coffret exploration · offrir un etat': 'ankhora-coffret-exploration', 'coffret signature · offrir un etat': 'ankhora-coffret-signature',
+  'tes 4 saisons bien-etre chez ankhora': 'quatre-saisons-ankhora',
+};
+function handleDuTitre(titre) {
+  const t = plat(titre);
+  if (!t) return null;
+  if (TITRES[t]) return TITRES[t];
+  if (/coffret|carte.cadeau|gift card/.test(t)) return null;
+  if (/nocturne/.test(t)) return 'ankhora-nuit';
+  if (/bio-optimisation/.test(t)) return 'ankhora-soin';
+  for (const [re, h] of [[/immersion/, 'ankhora-immersion'], [/\bvip\b/, 'parcours-alta-vip'], [/signature/, 'ankhora-signature'], [/exploration/, 'ankhora-exploration'],
+    [/decouverte/, 'ankhora-decouverte'], [/momentum/, 'ankhora-momentum'], [/sur place/, 'ankhora-living-sur-place'], [/\bliving\b/, 'ankhora-living']]) if (re.test(t)) return h;
+  return null;
+}
 const carbon = client('CL_SHOPIFY');
 const configured = () => ankhora.configured();
 const gql = (q, vars) => ankhora.gql(q, vars);
@@ -54,13 +79,12 @@ async function trouverCommande(numero, courriel, sansCourriel) {
   if (!n) return null;
   const data = await gql(`query($q:String!){ orders(first:1, query:$q){ nodes{
       name email phone cancelledAt statusPageUrl
-      customer{ firstName lastName phone }
       billingAddress{ firstName lastName phone }
-      lineItems(first:50){ nodes{ id title variantTitle quantity product{ handle } } } } } }`, { q: `name:${n}` });
+      lineItems(first:50){ nodes{ id title variantTitle quantity } } } } }`, { q: `name:${n}` });
   const o = data.orders.nodes[0];
   if (!o || o.cancelledAt) return null;
   if (!sansCourriel && (!o.email || o.email.trim().toLowerCase() !== String(courriel || '').trim().toLowerCase())) return null;
-  const c = o.customer || o.billingAddress || {};
+  const c = o.billingAddress || {};
   return {
     name: o.name,
     statusPageUrl: o.statusPageUrl || '',
@@ -68,7 +92,7 @@ async function trouverCommande(numero, courriel, sansCourriel) {
     nom: [c.firstName, c.lastName].filter(Boolean).join(' ') || o.email,
     telephone: o.phone || c.phone || (o.billingAddress && o.billingAddress.phone) || '',
     lignes: o.lineItems.nodes.map((l) => ({
-      id: l.id, handle: l.product && l.product.handle, titre: l.title, variante: l.variantTitle || '', quantite: l.quantity,
+      id: l.id, handle: handleDuTitre(l.title), titre: l.title, variante: l.variantTitle || '', quantite: l.quantity,
     })),
   };
 }
@@ -81,14 +105,14 @@ async function chercherCommandes(texte) {
   const q = /^AK\d+$/.test(num) ? `name:${num}` : t.includes('@') ? `email:${t}` : t.replace(/[^\p{L}\p{N}@.+\- ]/gu, ' ');
   const data = await gql(`query($q:String!){ orders(first:10, sortKey:CREATED_AT, reverse:true, query:$q){ nodes{
       name email phone createdAt cancelledAt displayFinancialStatus
-      customer{ firstName lastName phone } billingAddress{ firstName lastName phone }
+      billingAddress{ firstName lastName phone }
       lineItems(first:20){ nodes{ title variantTitle quantity } } } } }`, { q });
   return data.orders.nodes.map((o) => {
-    const c = o.customer || o.billingAddress || {};
+    const c = o.billingAddress || {};
     return { name: o.name, email: o.email || '', telephone: o.phone || c.phone || (o.billingAddress || {}).phone || '',
       nom: [c.firstName, c.lastName].filter(Boolean).join(' '), creee: o.createdAt, annulee: Boolean(o.cancelledAt),
       paiement: o.displayFinancialStatus, lignes: o.lineItems.nodes.map((l) => l.title + (l.variantTitle ? ' · ' + l.variantTitle : '') + (l.quantity > 1 ? ' ×' + l.quantity : '')) };
   });
 }
 
-module.exports = { gql, configured, trouverCommande, normaliserNumero, chercherCommandes, ankhora, carbon };
+module.exports = { gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, ankhora, carbon };
