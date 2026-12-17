@@ -941,6 +941,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     const ckC = r2.headers.get('set-cookie').split(';')[0];
     h = await (await fetch(base + '/mon-espace', { headers: { cookie: ckC } })).text();
     assert.ok(h.includes('Bonjour Val') && h.includes('2 stations restantes') && h.includes('Signatures') && h.includes('Coachings 45 min') && h.includes('AK9002'), 'Mon espace : soldes');
+    assert.ok(h.includes('Mes commandes') && h.includes('Mes reçus d’achat') && h.includes('https://shopify.com/70548947114/account/orders'), 'Mon espace : commandes et lien vers les reçus');
     assert.ok(h.includes('Mes prochaines visites') && h.includes('>Reporter<'), 'visites à venir et report');
     // Connexion avec courriel et mot de passe
     r2 = await fetch(base + '/mon-espace/connexion', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ courriel: moi, mdp: 'motdepasse1' }).toString() });
