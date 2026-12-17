@@ -1056,5 +1056,27 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   }
 
   srv.close();
-  console.log('Tous les tests passent.');
+  
+  // 17 déc. 2026 : l'app Shopify n'a que « lire les commandes ». Aucune requête ne doit demander product{…} ni customer{…}.
+  {
+    const fsx = require('fs'), px = require('path');
+    for (const f of ['shopify.js', 'achats.js', 'ventes.js', 'server.js']) {
+      const src = fsx.readFileSync(px.join(__dirname, '..', 'src', f), 'utf8');
+      assert.ok(!/product\s*\{/.test(src), f + ' : pas de product{…} dans les requêtes Shopify (read_products manquant)');
+      assert.ok(!/customer\s*\{/.test(src), f + ' : pas de customer{…} dans les requêtes Shopify (read_customers manquant)');
+    }
+    const H = require('../src/shopify').handleDuTitre;
+    assert.strictEqual(H('Parcours Immersion'), 'ankhora-immersion');
+    assert.strictEqual(H('Parcours Exploration'), 'ankhora-exploration');
+    assert.strictEqual(H('Parcours Découverte'), 'ankhora-decouverte');
+    assert.strictEqual(H('Parcours Signature'), 'ankhora-signature');
+    assert.strictEqual(H("Soin nocturne d'intégration · ajout à un parcours"), 'ankhora-nuit');
+    assert.strictEqual(H('Soin nocturne d’intégration · ajout à un parcours'), 'ankhora-nuit');
+    assert.strictEqual(H('Soin de bio-optimisation'), 'ankhora-soin');
+    assert.strictEqual(H('Ankhora Momentum · Carte partageable'), 'ankhora-momentum');
+    assert.strictEqual(H("Ankhora Living · L'abonnement annuel"), 'ankhora-living');
+    assert.strictEqual(H('Coffret Signature · Offrir un état'), 'ankhora-coffret-signature');
+    assert.strictEqual(H('Carte cadeau Ankhora'), null);
+  }
+console.log('Tous les tests passent.');
 })().catch((e) => { console.error(e); process.exit(1); });
