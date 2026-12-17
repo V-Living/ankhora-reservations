@@ -158,7 +158,7 @@ function correspond(k, x) {
 
 /** Tout ce qu'on sait d'une cliente : achats avec ce qui reste, visites passées et à venir */
 function dossier(db, k, AC) {
-  const tous = db.prepare("SELECT a.*, p.nom produit_nom FROM achats a LEFT JOIN produits p ON p.handle = a.produit ORDER BY COALESCE(a.date_achat, a.maj_le) DESC, a.id DESC").all();
+  const tous = db.prepare("SELECT a.*, p.nom produit_nom FROM achats a LEFT JOIN produits p ON p.handle = a.produit ORDER BY (a.date_achat IS NULL), a.date_achat DESC, a.id DESC").all();
   const achats = AC.avecReservations(db, tous.filter((a) => correspond(k, a))).map((a) => {
     const s = solde(db, a);
     const ech = echeance(a);

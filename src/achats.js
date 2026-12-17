@@ -154,7 +154,7 @@ function appliquerRegles(db, regles) {
 
 function lister(db, { q = '', etape = '', source = '' } = {}) {
   lier(db);
-  let rows = db.prepare('SELECT a.*, p.nom produit_nom FROM achats a LEFT JOIN produits p ON p.handle = a.produit ORDER BY COALESCE(a.date_achat, a.maj_le) DESC, a.id DESC').all();
+  let rows = db.prepare('SELECT a.*, p.nom produit_nom FROM achats a LEFT JOIN produits p ON p.handle = a.produit ORDER BY (a.date_achat IS NULL), a.date_achat DESC, a.id DESC').all();
   if (source) rows = rows.filter((r) => r.source === source);
   const t = plat(q).replace(/^#/, '');
   if (t.length >= 2) {

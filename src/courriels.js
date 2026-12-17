@@ -154,6 +154,25 @@ Tu as demandé à choisir un nouveau mot de passe pour ton espace ambassadeur. C
 Ce n’est pas toi ? Ignore ce courriel : ton mot de passe actuel reste le même.
 
 L’équipe Ankhora` },
+  apres_achat: { nom: 'Après l’achat · Comment réserver', sujet: 'Votre achat Ankhora : réservez votre date', optionnel: true,
+    variables: { prenom: 'Prénom', commande: 'Numéro de commande (AK…)', achat: 'Ce qui a été acheté (une ligne par article)', lien_espace: 'Lien vers Mon espace' },
+    corps: `Bonjour {{prenom}},
+
+Merci pour votre confiance. Votre achat est confirmé.
+
+## Votre achat
+{{achat}}
+- **Commande :** {{commande}}
+
+## Pour réserver votre date
+Réservez en ligne dans Mon espace. Entrez avec le courriel de votre achat : vous choisissez votre date et vous voyez ce qu’il vous reste et vos commandes. La première fois, vous recevez un lien pour choisir votre mot de passe.
+
+[bouton: Ouvrir Mon espace]({{lien_espace}})
+
+Vous préférez qu’on s’en occupe ? Écrivez-nous à hello@ankhora.care avec deux dates qui vous conviennent, ou appelez-nous au 450 324-0369.
+
+Au plaisir de vous recevoir,
+L’équipe Ankhora` },
   client_acces: { nom: 'Mon espace · Créer son compte ou nouveau mot de passe', sujet: 'Votre espace Ankhora',
     variables: { lien: 'Lien pour choisir le mot de passe (24 h)' },
     corps: `Bonjour,
@@ -167,6 +186,8 @@ Vous n’avez rien demandé ? Ignorez ce courriel : rien ne change.
 L’équipe Ankhora` },
 };
 const estSpecial = (cle) => Boolean(SPECIAUX[cle]);
+// Un courriel spécial « fixe » part toujours ; un « optionnel » (Après l'achat) s'active ou se désactive dans l'onglet Courriels
+const fixe = (cle) => Boolean(SPECIAUX[cle] && !SPECIAUX[cle].optionnel);
 const variablesPour = (cle) => (SPECIAUX[cle] ? SPECIAUX[cle].variables : VARIABLES);
 /** { sujet, html } d'un courriel spécial, avec le texte tel que modifié dans l'onglet Courriels */
 function special(db, cle, v) {
@@ -189,7 +210,7 @@ function init(db) {
 function liste(db) { const o = [...Object.keys(DEFAUTS), ...Object.keys(SPECIAUX)]; return db.prepare('SELECT * FROM courriels').all().sort((a, b) => o.indexOf(a.cle) - o.indexOf(b.cle)); }
 function modele(db, cle) { return db.prepare('SELECT * FROM courriels WHERE cle = ?').get(cle); }
 function enregistrer(db, cle, { sujet, corps, actif }, qui) {
-  if (estSpecial(cle)) actif = true;
+  if (fixe(cle)) actif = true;
   db.prepare("UPDATE courriels SET sujet = ?, corps = ?, actif = ?, maj_le = datetime('now'), maj_par = ? WHERE cle = ?").run(String(sujet).slice(0, 200), String(corps).slice(0, 20000), actif ? 1 : 0, qui || null, cle);
 }
 function remettre(db, cle) { const d = DEFAUTS[cle] || SPECIAUX[cle]; if (d) db.prepare('UPDATE courriels SET sujet = ?, corps = ? WHERE cle = ?').run(d.sujet, d.corps, cle); }
@@ -271,6 +292,7 @@ function composer(db, id, cleForcee, brouillon) {
 const EXEMPLE = {
   prenom: 'Julie', nom: 'Julie Exemple', commande: 'AK1001', date: 'samedi 9 janvier 2027', date_depart: 'dimanche 10 janvier 2027', heure: '10 h',
   parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
+  achat: '- Parcours Exploration · Recharge & Vitalité', lien_espace: 'https://reservations.ankhora.care/mon-espace', lien_reserver: 'https://reservations.ankhora.care/reserver',
   code: 'JULIEX7K', lien_partage: 'https://reservations.ankhora.care/a/JULIEX7K', lien_portail: 'https://reservations.ankhora.care/ambassadeur/portail', lien: 'https://reservations.ankhora.care/',
 };
 /** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */
@@ -280,4 +302,4 @@ function apercu(cle, m) {
   return document(sujet, page(sujet, enHtml(remplir(m.corps, v))));
 }
 
-module.exports = { special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
+module.exports = { fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };

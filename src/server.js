@@ -17,6 +17,7 @@ const INV = require('./inventaire');
 const AM = require('./ambassadeurs');
 const AC = require('./achats');
 const CL = require('./clients');
+const E = require('./envois');
 const X = require('./xlsx');
 const ST = require('./stations');
 const PR = require('./prospects');
@@ -131,12 +132,14 @@ function createApp(db) {
     const lienF = (e) => `/equipe/achats?${new URLSearchParams({ ...(q ? { q } : {}), ...(source ? { source } : {}), ...(e ? { etape: e } : {}) })}`;
     const sync = (k, label, cl) => cl.configured()
       ? `<li>${label} : ${synchro[k] ? (synchro[k].err ? `<span class="err">erreur — ${esc(synchro[k].err)}</span>` : `à jour (${esc(synchro[k].quand)}, ${synchro[k].n} lignes lues)`) : 'en attente de la première synchro'}</li>`
-      : `<li>${label} : <span class="muted">pas encore branché</span></li>`;
+      : `<li>${label} : <span class="err">pas branché</span> <span class="muted">(variables vides dans Render : ${['SHOP', 'CLIENT_ID', 'CLIENT_SECRET'].filter((x) => !(process.env[`${cl.prefix}_${x}`] || '').trim()).map((x) => `${cl.prefix}_${x}`).join(', ')})</span></li>`;
     const retour = lienF(etape);
     return page('Base de données', `
       <p class="lbl">Base de données</p><h1>Tout ce qui a été acheté</h1>
       <p class="muted">L’ancien stock, la promo des fêtes sur Carbon Living et les commandes ankhora.care, au même endroit.</p>
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
+      <div class="card"><p class="lbl">Synchronisation Shopify · toute seule aux 15 minutes</p><ul class="muted" style="margin:0">${sync('ankhora', 'ankhora.care', shopify.ankhora)}${sync('carbon', 'Carbon Living', shopify.carbon)}</ul>
+        <p class="muted" style="margin-top:8px">Les achats les plus récents sont en haut. Les achats sans date (ancien stock importé) viennent à la fin.</p></div>
       <form method="get" action="/equipe/achats" class="card" style="display:flex;gap:10px;flex-wrap:wrap">
         <input name="q" type="search" value="${esc(q)}" placeholder="Commande (CL, AK, IDO…), nom, courriel, téléphone, groupe" style="flex:1;min-width:220px">
         <select name="source"><option value="">Toutes les sources</option>${Object.entries(AC.SOURCES).map(([k, v]) => `<option value="${k}"${k === source ? ' selected' : ''}>${v}</option>`).join('')}</select>
@@ -159,6 +162,10 @@ function createApp(db) {
       if (!cl.configured()) continue;
       try { synchro[k] = { quand, n: await AC.synchroniser(db, cl, k, process.env.SYNCHRO_DEPUIS || '2026-11-01') }; }
       catch (e) { console.error('synchro', k, e.message); synchro[k] = { quand, err: e.message.slice(0, 160) }; }
+    }
+    // V6.6 : courriel « Après l'achat » (onglet Courriels) à chaque nouvelle commande ankhora.care
+    if (synchro.ankhora && !synchro.ankhora.err) {
+      try { const r = await E.apresAchat(db, C, A.envoyerClient); if (r.envoyes) synchro.ankhora.courriels = r.envoyes; } catch (e) { console.error('Après l’achat :', e.message); }
     }
     // Ventes d'Ankhora (site et caisse) pour les indicateurs : le mois en cours et le précédent
     if (shopify.ankhora.configured()) {
@@ -670,7 +677,7 @@ function createApp(db) {
       <p>Le client reçoit ce courriel dès que sa date est réservée, en ligne ou par l’équipe (case « Envoyer la confirmation »). Chaque parcours a son modèle. Un modèle part seulement quand il est <b>activé</b>.</p>
       <p class="muted">En bas de la liste : les courriels des ambassadrices et de Mon espace. Ils partent toujours, avec le texte enregistré.</p>
       <table class="tbl"><thead><tr><th>Modèle</th><th>Objet</th><th>État</th><th>Modifié</th><th></th></tr></thead><tbody>
-      ${C.liste(db).map((m) => `<tr><td><b>${esc(m.nom)}</b></td><td>${esc(m.sujet)}</td><td>${C.estSpecial(m.cle) ? '<span class="pill pill--e">Part toujours</span>' : m.actif ? '<span class="pill pill--e">Activé</span>' : '<span class="pill">Brouillon</span>'}</td><td class="muted">${esc(heureLocale(m.maj_le))}${m.maj_par ? ' · ' + esc(m.maj_par) : ''}</td><td><a class="btn btn--line btn--sm" href="/equipe/courriels/modifier?cle=${m.cle}">Ouvrir</a></td></tr>`).join('')}
+      ${C.liste(db).map((m) => `<tr><td><b>${esc(m.nom)}</b></td><td>${esc(m.sujet)}</td><td>${C.fixe(m.cle) ? '<span class="pill pill--e">Part toujours</span>' : m.actif ? '<span class="pill pill--e">Activé</span>' : '<span class="pill">Brouillon</span>'}</td><td class="muted">${esc(heureLocale(m.maj_le))}${m.maj_par ? ' · ' + esc(m.maj_par) : ''}</td><td><a class="btn btn--line btn--sm" href="/equipe/courriels/modifier?cle=${m.cle}">Ouvrir</a></td></tr>`).join('')}
       </tbody></table>`, { equipe: true });
   }
   function pageCourriel(m, ok, err) {
@@ -683,7 +690,7 @@ function createApp(db) {
         <label>Texte</label><textarea name="corps">${esc(m.corps)}</textarea>
         <p class="muted"><b>Mise en forme :</b> une ligne vide sépare les paragraphes · <code>## Titre</code> · <code>- puce</code> · <code>**gras**</code> · <code>[texte](https://lien)</code> · <code>[bouton: texte](https://lien)</code></p>
         <p class="muted"><b>Champs remplis automatiquement :</b> ${Object.entries(C.variablesPour(m.cle)).map(([k, d]) => `<code>{{${k}}}</code> ${esc(d)}`).join(' · ')}</p>
-        ${C.estSpecial(m.cle) ? '<p class="muted">Ce courriel part toujours, avec le texte enregistré ici.</p>' : `<label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>`}
+        ${C.fixe(m.cle) ? '<p class="muted">Ce courriel part toujours, avec le texte enregistré ici.</p>' : `<label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>`}${m.cle === 'apres_achat' ? '<p class="muted">Part tout seul à chaque nouvelle commande ankhora.care, dans les 15 minutes, au courriel de la commande. Une commande de cartes cadeaux seulement ne le reçoit pas.</p>' : ''}
         <p><button class="btn" name="faire" value="enregistrer">Enregistrer</button> <button class="btn btn--line" name="faire" value="apercu">Voir l’aperçu</button>
         <button class="btn btn--line" name="faire" value="essai">M’envoyer un essai</button> <button class="btn btn--line" name="faire" value="origine" onclick="return confirm('Remettre le texte d’origine ?')">Texte d’origine</button></p>
       </div><div><p class="lbl">Aperçu (exemple)</p><iframe sandbox="" srcdoc="${esc(html)}" title="Aperçu du courriel"></iframe></div></div></form>`, { equipe: true });
@@ -2121,11 +2128,41 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           <div class="row2"><div><label>Nombre</label><input name="quantite" type="number" value="1" step="1"></div><div><label>Note</label><input name="note" maxlength="300" placeholder="Ex. : Signature du 20 décembre avec son conjoint"></div></div>
           <button class="btn">Enregistrer</button></form>
         ${histoAj.length ? `<div class="card"><p class="lbl">Historique des poinçons</p>${histoAj.map((c) => `<p class="muted">${esc(c.date)} · ${esc(c.numero)} · ${c.quantite > 0 ? '−' : '+'}${Math.abs(c.quantite)} ${esc(CL.NOMS[c.type])}${c.note ? ' · ' + esc(c.note) : ''}${c.qui ? ' · ' + esc(c.qui) : ''}</p>`).join('')}</div>` : ''}` : ''}
+      ${blocCourrielClient(k, d)}
       <h2>Visites</h2>
       ${d.aVenir.length || d.passees.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Parcours</th><th>Personnes</th><th>Statut</th></tr></thead><tbody>
         ${[...d.aVenir, ...d.passees].map((v) => `<tr><td><a href="/equipe?date=${v.date}">${esc(v.date)}</a></td><td>${esc(v.produit_nom || v.produit)}${v.etat ? `<br><span class="muted">${esc(v.etat)}</span>` : ''}</td><td>${v.personnes || 1}</td><td>${v.statut === 'confirmee' ? (v.date >= L.today() ? 'À venir' : 'Venue') : v.statut === 'absent' ? 'Absence' : 'Annulée'}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucune visite.</p>'}
       ${d.soins.length ? `<h2>Soins de bio-optimisation</h2><div class="card">${d.soins.map((s) => `<p>${esc(s.date)} · ${esc(s.type)} ${s.duree} min</p>`).join('')}</div>` : ''}`, { equipe: true });
+  }
+  // ---------- V6.6 : envoyer un courriel à une cliente, depuis sa fiche ----------
+  const MODELES_MANUELS = { apres_achat: 'Après l’achat · Comment réserver', libre: 'Message libre' };
+  function blocCourrielClient(k, d) {
+    const numeros = [...new Set(d.achats.map((a) => a.numero).filter(Boolean))];
+    const h = E.historique(db, d.courriel);
+    const etiquette = (e) => (e.statut === 'avant_v66' ? 'avant la V6.6, pas envoyé par le tableau' : e.statut === 'carte_cadeau' ? 'carte cadeau, pas de courriel' : e.qui === 'automatique' ? 'envoyé tout seul' : 'envoyé' + (e.qui ? ' par ' + e.qui : ''));
+    return `<h2>Courriels</h2>
+      <form method="get" action="/equipe/clients/courriel" class="card"><input type="hidden" name="k" value="${esc(k)}">
+        <p class="muted">Choisissez un modèle : le texte se remplit avec son achat, vous le relisez et le changez au besoin avant de l’envoyer.</p>
+        <div class="row2"><div><label>Modèle</label><select name="modele">${Object.entries(MODELES_MANUELS).map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select></div>
+        <div><label>Commande</label><select name="numero">${numeros.length ? numeros.map((n) => `<option>${esc(n)}</option>`).join('') : '<option value="">Aucune</option>'}</select></div></div>
+        <button class="btn">Préparer le courriel</button></form>
+      ${h.length ? `<div class="card"><p class="lbl">Courriels de cette cliente</p>${h.map((e) => `<p class="muted">${esc(heureLocale(e.quand))} · ${esc(e.sujet || MODELES_MANUELS[e.type] || e.type)}${e.numero ? ' · ' + esc(e.numero) : ''} · ${esc(etiquette(e))}</p>`).join('')}</div>` : ''}`;
+  }
+  function pageCourrielClient(k, f, err) {
+    const d = CL.dossier(db, k, AC);
+    const html = C.page(f.sujet || '', C.enHtml(f.corps || ''));
+    return page('Courriel', `<p><a href="/equipe/clients/fiche?k=${encodeURIComponent(k)}">← Fiche de la cliente</a></p><p class="lbl">Courriel à une cliente</p><h1>${esc(d.nom || 'Cliente')}</h1>${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <style>.cr-g{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}.cr-g textarea{width:100%;min-height:460px;font:14px/1.5 ui-monospace,Menlo,monospace}.cr-g iframe{width:100%;height:700px;border:1px solid #D9CDBB;border-radius:12px;background:#ECE4D7}@media (max-width:900px){.cr-g{grid-template-columns:1fr}}</style>
+      <form method="post" action="/equipe/clients/courriel"><input type="hidden" name="k" value="${esc(k)}"><input type="hidden" name="modele" value="${esc(f.modele || 'libre')}"><input type="hidden" name="numero" value="${esc(f.numero || '')}">
+      <div class="cr-g"><div>
+        <label>À</label><input name="courriel" type="email" required value="${esc(f.courriel || '')}" style="width:100%">
+        <label>Objet</label><input name="sujet" required value="${esc(f.sujet || '')}" style="width:100%">
+        <label>Texte</label><textarea name="corps" required>${esc(f.corps || '')}</textarea>
+        <p class="muted"><b>Mise en forme :</b> une ligne vide sépare les paragraphes · <code>## Titre</code> · <code>- puce</code> · <code>**gras**</code> · <code>[texte](https://lien)</code> · <code>[bouton: texte](https://lien)</code></p>
+        <p><button class="btn btn--line" name="faire" value="apercu">Voir l’aperçu</button> <button class="btn" name="faire" value="envoyer" onclick="return confirm('Envoyer ce courriel à la cliente ?')">Envoyer le courriel</button></p>
+        <p class="muted">Il part de hello@ankhora.care, aux couleurs d’Ankhora. Il est noté dans la fiche de la cliente.</p>
+      </div><div><p class="lbl">Aperçu</p><iframe sandbox="" srcdoc="${esc(C.document(f.sujet || '', html))}" title="Aperçu du courriel"></iframe></div></div></form>`, { equipe: true });
   }
   /** Ce que voit la cliente, en lecture seule (comme l'aperçu des ambassadeurs) */
   function pageApercuClient(k) {
@@ -2920,8 +2957,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           const depuis = Number(url.searchParams.get('depuis')) || 0;
           const max = db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM reservations WHERE source = 'client'`).get().m;
           const rows = depuis ? db.prepare(`SELECT id FROM reservations WHERE source = 'client' AND statut = 'confirmee' AND id > ? ORDER BY id DESC LIMIT 5`).all(depuis) : [];
+          // V6.7 (Val, 17 déc.) : avis aussi pour chaque nouvel achat ankhora.care arrivé par la synchronisation Shopify
+          const maxAchat = db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM achats WHERE source = 'ankhora'`).get().m;
+          const depuisAchat = url.searchParams.has('achat') ? Number(url.searchParams.get('achat')) : null;
+          const achatsNv = depuisAchat === null || Number.isNaN(depuisAchat) ? [] : db.prepare(`SELECT numero, MAX(nom) nom, GROUP_CONCAT(COALESCE(libelle, produit), ' · ') libelles, MIN(date_achat) date_achat, MAX(id) id
+            FROM achats WHERE source = 'ankhora' AND id > ? GROUP BY numero ORDER BY MAX(id) DESC LIMIT 5`).all(depuisAchat);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-          return res.end(JSON.stringify({ max, nouvelles: rows.map((x) => A.details(db, x.id)) }));
+          return res.end(JSON.stringify({ max, nouvelles: rows.map((x) => A.details(db, x.id)), max_achat: maxAchat,
+            achats: achatsNv.map((a) => ({ numero: a.numero, nom: a.nom || '', achat: a.libelles || '', date: a.date_achat ? L.longDate(String(a.date_achat).slice(0, 10)) : '' })) }));
         }
         if (p === '/equipe/apercu') {
           // Aperçu de ce que voit le client, avec une commande fictive (rien n’est enregistré)
@@ -2998,6 +3041,29 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/clients') return send(res, 200, pageClients(url.searchParams.get('q') || ''));
         if (p === '/equipe/clients/fiche') return send(res, 200, pageFicheClient(String(url.searchParams.get('k') || ''), url.searchParams.get('ok'), url.searchParams.get('err')));
         if (p === '/equipe/clients/voir') return send(res, 200, pageApercuClient(String(url.searchParams.get('k') || '')));
+        if (p === '/equipe/clients/courriel') {
+          const f = req.method === 'POST' ? await body(req) : Object.fromEntries(url.searchParams);
+          const k = String(f.k || '');
+          const d = CL.dossier(db, k, AC);
+          if (!d.achats.length && !d.aVenir.length && !d.passees.length) return redirect(res, '/equipe/clients');
+          const numero = d.achats.some((a) => a.numero === f.numero) ? f.numero : '';
+          const modele = f.modele === 'apres_achat' ? 'apres_achat' : 'libre';
+          if (req.method !== 'POST') {
+            const b = E.brouillon(db, C, modele, numero, d.nom);
+            if (!b) return redirect(res, `/equipe/clients/fiche?k=${encodeURIComponent(k)}&err=${encodeURIComponent('Choisissez une commande pour ce modèle.')}`);
+            const cmd = numero ? E.commande(db, numero) : null;
+            return send(res, 200, pageCourrielClient(k, { ...b, modele, numero, courriel: (cmd && cmd.courriel) || d.courriel }));
+          }
+          const v = { modele, numero, courriel: String(f.courriel || '').trim().toLowerCase(), sujet: String(f.sujet || '').slice(0, 200), corps: String(f.corps || '').slice(0, 20000) };
+          if (f.faire !== 'envoyer') return send(res, 200, pageCourrielClient(k, v));
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.courriel) || !v.sujet.trim() || !v.corps.trim()) return send(res, 400, pageCourrielClient(k, v, 'Il manque le courriel, l’objet ou le texte.'));
+          const html = C.page(v.sujet, C.enHtml(v.corps));
+          const ok = await A.envoyerClient(v.courriel, 'manuel-' + Date.now(), { sujet: v.sujet, html });
+          if (!ok) return send(res, 502, pageCourrielClient(k, v, 'Le courriel n’est pas parti : Klaviyo n’a pas répondu. Réessayez dans un instant.'));
+          E.noter(db, { cle: 'manuel:' + Date.now() + ':' + Math.random().toString(36).slice(2, 7), type: modele, numero: numero || null, courriel: v.courriel, sujet: v.sujet, qui: moi && moi.nom ? String(moi.nom).split(' ')[0] : null });
+          if (modele === 'apres_achat' && numero) E.noter(db, { cle: 'apres_achat:' + numero, type: 'apres_achat', numero, courriel: v.courriel, sujet: v.sujet, qui: moi && moi.nom ? String(moi.nom).split(' ')[0] : null });
+          return redirect(res, `/equipe/clients/fiche?k=${encodeURIComponent(k)}&ok=${encodeURIComponent('Courriel envoyé à ' + v.courriel + '.')}`);
+        }
         if (p === '/equipe/clients/ajuster' && req.method === 'POST') {
           const f = await body(req);
           const k = String(f.k || '');
@@ -3051,7 +3117,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/reglages' && req.method === 'GET') return send(res, 200, pageReglages());
         if (p === '/equipe/reglages' && req.method === 'POST') { saveReglages(await body(req)); return send(res, 200, pageReglages('Réglages enregistrés.')); }
       }
-      return send(res, 404, page('Introuvable', '<h1>Page introuvable</h1><p><a href="/reserver">Réserver ma journée</a></p>'));
+      return send(res, 404, page('Introuvable', '<h1>Page introuvable</h1><p><a href="/reserver">Réserver ma journée</a> · <a href="/mon-espace">Mon espace</a></p>'));
     } catch (e) {
       console.error(e);
       return send(res, 500, page('Erreur', `<h1>Un problème est survenu</h1><p>Réessayez, ou appelez-nous au ${PHONE}.</p>`));

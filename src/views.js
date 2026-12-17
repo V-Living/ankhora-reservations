@@ -245,17 +245,20 @@ const JS_NAV = `<script>(function(){var p=location.pathname,best=null;document.q
 const JS_POSITION = `<script>(function(){try{var k='ak_pos_'+location.pathname;document.addEventListener('submit',function(e){if(e.target&&e.target.method&&e.target.method.toLowerCase()==='post')sessionStorage.setItem(k,JSON.stringify({y:window.scrollY,t:Date.now()}));},true);
 var v=JSON.parse(sessionStorage.getItem(k)||'null');sessionStorage.removeItem(k);if(v&&Date.now()-v.t<120000){window.scrollTo(0,v.y);var ok=document.querySelector('main .ok,main .err');if(ok){var d=document.createElement('div');d.textContent=ok.textContent;d.setAttribute('role','status');d.style.cssText='position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#1A1714;color:#ECE4D7;padding:10px 18px;border-radius:999px;font-size:14px;z-index:9998;box-shadow:0 6px 20px rgba(0,0,0,.2)';document.body.appendChild(d);setTimeout(function(){d.remove();},3500);}}}catch(e){}})();</script>`;
 const JS_AVIS = `<div class="avis" id="avis" aria-live="polite"></div><script>(function(){
-var K='ak_avis_vu',titre=document.title,box=document.getElementById('avis');
-function lire(){try{return Number(localStorage.getItem(K))||0}catch(e){return 0}}
-function ecrire(v){try{localStorage.setItem(K,String(v))}catch(e){}}
+var K='ak_avis_vu',K2='ak_avis_achat',titre=document.title,box=document.getElementById('avis');
+function lire(k){try{var v=localStorage.getItem(k);return v===null?null:Number(v)||0}catch(e){return null}}
+function ecrire(k,v){try{localStorage.setItem(k,String(v))}catch(e){}}
 function txt(s){var d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML}
-function voir(){var vu=lire();fetch('/equipe/nouveautes?depuis='+vu,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-  if(!vu){ecrire(j.max);return}
-  if(!j.nouvelles.length)return;
-  j.nouvelles.forEach(function(n){var a=document.createElement('a');a.href='/equipe?date='+n.date;
-    a.innerHTML='<small>Nouvelle réservation · '+txt(n.commande)+'</small><b>'+txt(n.nom_complet)+'</b><span>'+txt(n.parcours)+(n.etat?' · '+txt(n.etat):'')+'<br>'+txt(n.date_texte)+(n.espace?' · '+txt(n.espace):'')+(n.soins?'<br>Soin : '+txt(n.soins):'')+(n.repas?'<br>'+txt(n.repas):'')+'</span><em>Voir dans le tableau →</em>';
-    a.addEventListener('click',function(){ecrire(j.max)});box.appendChild(a)});
-  document.title='('+j.nouvelles.length+') '+titre;ecrire(j.max);
+function carte(href,html,k,v){var a=document.createElement('a');a.href=href;a.innerHTML=html;a.addEventListener('click',function(){ecrire(k,v)});box.appendChild(a)}
+function voir(){var vu=lire(K),va=lire(K2);fetch('/equipe/nouveautes?depuis='+(vu||0)+(va===null?'':'&achat='+va),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  var n=0;
+  if(!vu)ecrire(K,j.max);else if(j.nouvelles.length){
+    j.nouvelles.forEach(function(x){carte('/equipe?date='+x.date,'<small>Nouvelle réservation · '+txt(x.commande)+'</small><b>'+txt(x.nom_complet)+'</b><span>'+txt(x.parcours)+(x.etat?' · '+txt(x.etat):'')+'<br>'+txt(x.date_texte)+(x.espace?' · '+txt(x.espace):'')+(x.soins?'<br>Soin : '+txt(x.soins):'')+(x.repas?'<br>'+txt(x.repas):'')+'</span><em>Voir dans le tableau →</em>',K,j.max)});
+    n+=j.nouvelles.length;ecrire(K,j.max)}
+  if(va===null)ecrire(K2,j.max_achat||0);else if((j.achats||[]).length){
+    j.achats.forEach(function(x){carte('/equipe/achats?q='+encodeURIComponent(x.numero),'<small>Nouvel achat · '+txt(x.numero)+'</small><b>'+txt(x.nom)+'</b><span>'+txt(x.achat)+(x.date?'<br>Acheté le '+txt(x.date):'')+'</span><em>Voir l’achat →</em>',K2,j.max_achat)});
+    n+=j.achats.length;ecrire(K2,j.max_achat)}
+  if(n)document.title='('+n+') '+titre;
 }).catch(function(){})}
 voir();setInterval(voir,60000);})();</script>`;
 

@@ -174,4 +174,10 @@ async function nouvelAmbassadeur(a, lienPortail, lienAffiliation) {
   try { await envoyer(a.courriel, 'amb-bienvenue-' + a.id, courrielBienvenue(a, lienPortail, lienAffiliation)); } catch (e) { console.error('Avis Klaviyo :', e.message); }
 }
 
-module.exports = { utiliserDb, accesClient, courrielAccesClient, oubliEquipe, courrielOubliEquipe, nouvelAmbassadeur, oubliAmbassadeur, courrielBienvenue, courrielOubli, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };
+/** V6.6 : un courriel à une cliente (Après l'achat ou envoyé à la main). Retourne true s'il est parti. */
+async function envoyerClient(courriel, cle, c) {
+  if (!configure() || !courriel) return false;
+  try { await envoyer(courriel, cle, c); return true; } catch (e) { console.error('Avis Klaviyo :', e.message); return false; }
+}
+
+module.exports = { envoyerClient, utiliserDb, accesClient, courrielAccesClient, oubliEquipe, courrielOubliEquipe, nouvelAmbassadeur, oubliAmbassadeur, courrielBienvenue, courrielOubli, confirmationClient, essaiModele, details, nouvelleReservation, configure, essai, EQUIPE };

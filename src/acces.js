@@ -81,7 +81,7 @@ function lireJournal(db, { qui = '', limite = 300 } = {}) {
 // Noms lisibles des actions, par adresse
 const ACTIONS = {
   '/equipe/reserver': 'Réservation ajoutée', '/equipe/modifier': 'Réservation modifiée', '/equipe/annuler': 'Réservation annulée ou absence', '/equipe/retablir': 'Réservation remise', '/equipe/prospects/note': 'Note sur un prospect', '/equipe/prospects/suivi': 'Suivi d’un prospect', '/equipe/prospects/importer/confirmer': 'Import de prospects',
-  '/equipe/jour': 'Journée bloquée ou note', '/equipe/clients/ajuster': 'Forfait d’une cliente poinçonné ou corrigé', '/equipe/clients/living': 'Contenu Living modifié', '/equipe/operations/ajouter': 'Opération ajoutée à une journée', '/equipe/operations/retirer': 'Opération retirée d’une journée', '/equipe/reglages': 'Réglages modifiés', '/equipe/importer': 'Import',
+  '/equipe/jour': 'Journée bloquée ou note', '/equipe/clients/ajuster': 'Forfait d’une cliente poinçonné ou corrigé', '/equipe/clients/courriel': 'Courriel envoyé à une cliente', '/equipe/clients/living': 'Contenu Living modifié', '/equipe/operations/ajouter': 'Opération ajoutée à une journée', '/equipe/operations/retirer': 'Opération retirée d’une journée', '/equipe/reglages': 'Réglages modifiés', '/equipe/importer': 'Import',
   '/equipe/soins/ajouter': 'Soin ajouté', '/equipe/soins/assigner': 'Thérapeute assignée', '/equipe/soins/annuler': 'Soin annulé',
   '/equipe/achats/modifier': 'Achat modifié', '/equipe/achats/regles': 'Règles des achats modifiées', '/equipe/achats/completer': 'Achat complété',
   '/equipe/achats/synchro': 'Synchronisation des achats', '/equipe/achats/importer': 'Import des achats', '/equipe/avis-test': 'Courriel d’essai',
@@ -89,7 +89,7 @@ const ACTIONS = {
   '/equipe/acces/ajouter': 'Accès ajouté', '/equipe/confirmation': 'Confirmation envoyée au client', '/equipe/courriels/modifier': 'Modèle de courriel modifié', '/equipe/indicateurs/maj': 'Indicateurs mis à jour', '/equipe/stations': 'Stations NOVA saisies', '/equipe/capacites': 'Capacité modifiée', '/equipe/acces/modifier': 'Accès modifié', '/equipe/ambassadeurs/modifier': 'Ambassadeur modifié', '/equipe/ambassadeurs/attribuer': 'Commande reliée à un ambassadeur', '/equipe/ambassadeurs/ajuster': 'Points d’ambassadeur ajustés', '/equipe/ambassadeurs/reglages': 'Réglages des ambassadeurs', '/equipe/courriels': 'Courriel modifié',
 };
 // Champs résumés dans le journal (jamais de mot de passe)
-const CHAMPS = ['achat', 'quantite', 'titre', 'heure', 'points', 'code', 'faire', 'taux', 'id', 'date', 'nom', 'commande', 'produit', 'etat', 'espace', 'personnes', 'type', 'duree', 'client', 'courriel', 'role', 'statut', 'bloque', 'note'];
+const CHAMPS = ['sujet', 'modele', 'numero', 'achat', 'quantite', 'titre', 'heure', 'points', 'code', 'faire', 'taux', 'id', 'date', 'nom', 'commande', 'produit', 'etat', 'espace', 'personnes', 'type', 'duree', 'client', 'courriel', 'role', 'statut', 'bloque', 'note'];
 function resume(f) {
   return CHAMPS.filter((k) => f[k] !== undefined && f[k] !== '').map((k) => `${k} : ${String(f[k]).slice(0, 80)}`).join(' · ');
 }

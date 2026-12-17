@@ -121,6 +121,7 @@ function open(file) {
   // Heure ou bloc choisi (Découverte, Exploration)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'plage'").get()) db.exec('ALTER TABLE reservations ADD COLUMN plage TEXT');
   require('./clients').init(db);
+  require('./envois').init(db);
   // V6.2 (Mélanie, 14 déc. 2026) : opérations du jour qui ne sont ni des soins ni des parcours (ex. ramonage), avec une heure et une note
   db.exec(`CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, heure TEXT, titre TEXT NOT NULL, note TEXT, qui TEXT, cree_le TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE INDEX IF NOT EXISTS idx_ops_date ON operations(date);`);
