@@ -98,6 +98,9 @@ function resume(f) {
 function permis(role, methode, p) {
   const adminSeul = /^\/equipe\/(reglages|acces|journal|importer|achats\/importer|achats\/regles|prospects\/importer|courriels|ambassadeurs\/|clients\/living)/.test(p);
   if (adminSeul && (methode !== 'GET' || /^\/equipe\/(acces|journal)/.test(p))) return role === 'admin';
+  // V6.9 : rapport financier. Seule l'administratrice règle qui le reçoit ; le serveur vérifie la liste pour voir et s'envoyer le rapport.
+  if (/^\/equipe\/rapport\/destinataires/.test(p)) return role === 'admin';
+  if (/^\/equipe\/rapport(\/envoyer)?$/.test(p)) return true;
   if (methode === 'GET') return true;
   return role === 'admin' || role === 'equipe';
 }

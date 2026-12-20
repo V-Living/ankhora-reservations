@@ -18,6 +18,7 @@ const AM = require('./ambassadeurs');
 const AC = require('./achats');
 const CL = require('./clients');
 const E = require('./envois');
+const RP = require('./rapport');
 const X = require('./xlsx');
 const ST = require('./stations');
 const PR = require('./prospects');
@@ -39,6 +40,7 @@ function createApp(db) {
   S.init(db);
   AU.init(db);
   V.init(db);
+  RP.init(db);
   C.init(db);
   A.utiliserDb(db);
   INV.init(db);
@@ -77,9 +79,9 @@ function createApp(db) {
     if (!v) return null;
     const [uid, exp] = v.includes('|') ? v.split('|') : ['0', v];
     if (!(Number(exp) > Date.now())) return null;
-    if (uid === '0') return { id: 0, nom: 'Valérie (administratrice)', role: 'admin' };
+    if (uid === '0') return { id: 0, nom: 'Valérie (administratrice)', role: 'admin', courriel: ADMIN_COURRIEL() };
     const u = AU.parId(db, Number(uid));
-    return u && u.actif ? { id: u.id, nom: u.nom, role: u.role } : null;
+    return u && u.actif ? { id: u.id, nom: u.nom, role: u.role, courriel: String(u.courriel || '').toLowerCase() } : null;
   }
   function isStaff(req) { return Boolean(qui(req)); }
   function cookieSession(uid) {
@@ -591,8 +593,8 @@ function createApp(db) {
     const liens = `<a href="/equipe/indicateurs">Indicateurs</a><a href="/equipe/calendrier">Calendrier</a><a href="/equipe/inventaire">Inventaire</a><a href="/equipe/parcours">Parcours</a><a href="/equipe/nocturnes">Soins nocturnes</a><a href="/equipe/ambassadeurs">Ambassadeurs</a><a href="/equipe/prospects">Prospects</a><a href="/equipe/annulations">Annulations</a>` +
       (admin ? '' : '') ;
     html = html.replace('<nav><a href="/equipe">Journée</a>', `<nav>${liens}<a href="/equipe">Journée</a>`);
-    if (!admin) html = html.replace('<a href="/equipe/reglages">Réglages</a>', '');
-    else html = html.replace('<a href="/equipe/reglages">Réglages</a>', '<a href="/equipe/reglages">Réglages</a><a href="/equipe/courriels">Courriels</a><a href="/equipe/acces">Accès</a><a href="/equipe/journal">Journal</a>');
+    if (!admin) html = html.replace('<a href="/equipe/reglages">Réglages</a>', RP.peut(db, ADMIN_COURRIEL(), moi.courriel) ? '<a href="/equipe/rapport">Rapport</a>' : '');
+    else html = html.replace('<a href="/equipe/reglages">Réglages</a>', '<a href="/equipe/reglages">Réglages</a><a href="/equipe/rapport">Rapport</a><a href="/equipe/courriels">Courriels</a><a href="/equipe/acces">Accès</a><a href="/equipe/journal">Journal</a>');
     html = html.replace('<a href="/equipe/deconnexion">Quitter</a>', `<span class="moi">${esc(moi.nom.split(' ')[0])} · ${esc(AU.ROLES[moi.role].nom)}</span><a href="/equipe/deconnexion">Quitter</a>`);
     if (moi.role !== 'soutien') html = html.replace('</main>', '</main>' + popupNova());
     if (moi.role === 'soutien') html = html.replace('</head>', '<style>main form[method="post"],main form[method=post],.btn-action{display:none!important}</style></head>').replace('<main class="wrap">', '<main class="wrap"><p class="soutien">Accès soutien : vous voyez tout, sans pouvoir rien changer.</p>');
@@ -828,6 +830,36 @@ function createApp(db) {
         ${el ? `<rect x="${x.toFixed(1)}" y="${y(tot).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(r.ventes) - y(tot)).toFixed(1)}" rx="3" fill="#C9BBA8"><title>${esc(r.libelle || r.mois)} · en ligne : ${esc(money(el))}</title></rect>` : ''}
         <text x="${(x + w / 2).toFixed(1)}" y="${(y(tot) - 9).toFixed(1)}" text-anchor="middle" fill="#ECE4D7" font-size="13" font-family="Source Serif 4, Georgia, serif">${esc(money(tot))}</text>
         <text x="${(x + w / 2).toFixed(1)}" y="${H - m.b + 18}" text-anchor="middle" fill="#9C9187" font-size="12">${esc(lab)}</text>`; }).join('')}</svg>`;
+  }
+
+  // V6.9 (Val, 18 déc. 2026) : rapport financier, période au choix en mois entiers, à télécharger en PDF
+  function pageRapport(q, moi) {
+    const auj = L.today();
+    const P = RP.periode(q, auj);
+    const r = RP.calculer(feuille(), RP.enLigneParMois(db, P.de, P.a), P.de, P.a, auj);
+    const choix = [];
+    for (let m = P.de < '2026-08' ? P.de : '2026-08'; m <= auj.slice(0, 7); m = L.addDays(m + '-28', 5).slice(0, 7)) choix.push(m);
+    const opts = (val) => choix.slice().reverse().map((m) => `<option value="${m}"${m === val ? ' selected' : ''}>${esc(RP.nomMois(m))}</option>`).join('');
+    return page('Rapport financier', `<style>${RP.CSS}
+      .rp-plages{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rp-plages a{padding:6px 12px;border:1px solid #C9BBA8;border-radius:999px;text-decoration:none}
+      .rp-plages a.on{background:#1A1714;color:#ECE4D7;border-color:#1A1714}.rp-choix{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:6px 0 4px}
+      main form.rp-envoi[method="post"]{display:flex!important}
+      .rp-feuille{background:#fff;border-radius:12px;padding:20px 24px;margin-top:14px}
+      @media print{header.top,.rp-outils,.avis,.nova-pop,footer,.soutien{display:none!important}body.eq{background:#fff}main.wrap{padding:0}.rp-feuille{padding:0}}</style>
+      <p class="lbl">Rapport financier</p><h1>${esc(r.titre)}</h1>
+      <div class="rp-outils">
+        <div class="rp-plages">${RP.plages(auj).map((x) => `<a href="/equipe/rapport?plage=${x.cle}"${x.cle === P.cle ? ' class="on"' : ''}>${esc(x.nom)}</a>`).join('')}</div>
+        <form class="rp-choix" method="get" action="/equipe/rapport"><label>De <select name="de">${opts(P.de)}</select></label><label>À <select name="a">${opts(P.a)}</select></label><button class="btn btn--line">Voir cette plage</button>
+          <button type="button" class="btn" onclick="window.print()">Télécharger en PDF</button></form>
+        <form method="post" action="/equipe/rapport/envoyer" class="rp-choix rp-envoi"><input type="hidden" name="de" value="${esc(P.de)}"><input type="hidden" name="a" value="${esc(P.a)}"><button class="btn btn--line">M’envoyer ce rapport en PDF</button></form>
+        ${q.ok ? `<p class="ok">${esc(q.ok)}</p>` : ''}
+        <p class="muted">Le rapport compte des mois entiers, parce que la paie se calcule par mois.</p>
+      </div>
+      <div class="rp-feuille">${RP.corps(r)}</div>
+      ${moi && moi.role === 'admin' ? `<details class="rp-outils" style="margin-top:22px"><summary>Qui peut voir le rapport et se l’envoyer</summary>
+        <p class="muted">Le rapport montre la paie de toute l’équipe. Seules ces adresses le voient et peuvent se l’envoyer, une fois connectées au tableau avec ce courriel. Le PDF du 1er de chaque mois part seulement à toi.</p>
+        <ul>${RP.destinataires(db, ADMIN_COURRIEL()).map((c) => `<li>${esc(c)}${c === ADMIN_COURRIEL() ? ' (toi)' : ` <form method="post" action="/equipe/rapport/destinataires" style="display:inline"><input type="hidden" name="retirer" value="${esc(c)}"><button class="btn btn--line">Retirer</button></form>`}</li>`).join('')}</ul>
+        <form method="post" action="/equipe/rapport/destinataires" class="rp-choix"><label>Ajouter un courriel <input type="email" name="ajouter" required></label><button class="btn">Ajouter</button></form></details>` : ''}`, { equipe: true });
   }
 
   function pageIndicateurs(q, moi) {
@@ -2295,9 +2327,32 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         let d;
         try { d = JSON.parse(brut); } catch { return send(res, 400, 'JSON invalide'); }
         const liste = (x) => (Array.isArray(x) ? x.slice(0, 2000) : []);
-        setSetting(db, 'feuille_rapport', { recu_le: new Date().toISOString().replace('T', ' ').slice(0, 19), maj: String(d.maj || ''), mensuel: liste(d.mensuel), paie: liste(d.paie), jours: liste(d.jours), historique: liste(d.historique), en_ligne: liste(d.en_ligne) });
+        setSetting(db, 'feuille_rapport', { recu_le: new Date().toISOString().replace('T', ' ').slice(0, 19), maj: String(d.maj || ''), mensuel: liste(d.mensuel), paie: liste(d.paie), jours: liste(d.jours), historique: liste(d.historique), en_ligne: liste(d.en_ligne), depenses: Array.isArray(d.depenses) ? liste(d.depenses) : undefined });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ ok: true, mensuel: liste(d.mensuel).length, paie: liste(d.paie).length, jours: liste(d.jours).length }));
+      }
+      // V6.9 : rapport financier d'un mois, en page complète, pour le PDF que le Sheet envoie le 1er de chaque mois (même clé que les CSV)
+      if (p === '/api/rapport/mensuel.html') {
+        const cle = String(url.searchParams.get('cle') || '');
+        const h = crypto.createHash('sha256').update(cle).digest('hex');
+        if (!crypto.timingSafeEqual(Buffer.from(h), Buffer.from(CLE_RAPPORT_SHA256))) return send(res, 403, 'Accès refusé');
+        const auj = L.today();
+        const okM = (x) => /^\d{4}-(0[1-9]|1[0-2])$/.test(x || '');
+        const m = okM(url.searchParams.get('mois')) ? url.searchParams.get('mois') : RP.moisAvant(auj.slice(0, 7));
+        const P = okM(url.searchParams.get('de')) && okM(url.searchParams.get('a')) ? RP.periode({ de: url.searchParams.get('de'), a: url.searchParams.get('a') }, auj) : { de: m, a: m };
+        const F = settings(db).feuille_rapport;
+        const r = RP.calculer(F, RP.enLigneParMois(db, P.de, P.a), P.de, P.a, auj);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(RP.document(r));
+      }
+      // V6.9 : demandes « M'envoyer ce rapport en PDF », lues par le script du Sheet aux 15 minutes (même clé)
+      if (p === '/api/rapport/demandes' || p === '/api/rapport/demandes/fait') {
+        const cle = String(url.searchParams.get('cle') || '');
+        const h = crypto.createHash('sha256').update(cle).digest('hex');
+        if (!crypto.timingSafeEqual(Buffer.from(h), Buffer.from(CLE_RAPPORT_SHA256))) return send(res, 403, 'Accès refusé');
+        if (p.endsWith('/fait') && req.method === 'POST') RP.envoye(db, url.searchParams.get('id'));
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify(p.endsWith('/fait') ? { ok: true } : { demandes: RP.enAttente(db, ADMIN_COURRIEL()) }));
       }
       // Rapport de gestion (Google Sheet, IMPORTDATA) : clients et soins par jour, en CSV, protégé par une clé
       if (p === '/api/rapport/soins.csv' || p === '/api/rapport/jours.csv' || p === '/api/rapport/caisse.csv') {
@@ -2749,6 +2804,24 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           return redirect(res, '/equipe/inventaire?ok=' + encodeURIComponent(msg));
         }
         if (p === '/equipe/indicateurs') return send(res, 200, pageIndicateurs(Object.fromEntries(url.searchParams), moi));
+        if (p === '/equipe/rapport' || p === '/equipe/rapport/envoyer') {
+          // Seulement l'administratrice et les adresses qu'elle a ajoutées (Val, 20 déc. 2026)
+          if (moi.role !== 'admin' && !RP.peut(db, ADMIN_COURRIEL(), moi.courriel)) return send(res, 403, page('Accès', '<h1>Accès réservé</h1><p>Le rapport financier est réservé aux personnes que Valérie a ajoutées.</p><p><a href="/equipe">← Journée</a></p>', { equipe: true }));
+          if (p === '/equipe/rapport/envoyer' && req.method === 'POST') {
+            const f = req._f || {};
+            const r = RP.demander(db, ADMIN_COURRIEL(), moi.courriel, f.de, f.a);
+            const msg = r.ok ? `Le PDF part à ${moi.courriel} dans les 15 prochaines minutes.` : 'Ton adresse n’est pas dans la liste du rapport. Demande à Valérie.';
+            return redirect(res, `/equipe/rapport?de=${encodeURIComponent(f.de || '')}&a=${encodeURIComponent(f.a || '')}&ok=${encodeURIComponent(msg)}`);
+          }
+          return send(res, 200, pageRapport(Object.fromEntries(url.searchParams), moi));
+        }
+        if (p === '/equipe/rapport/destinataires' && req.method === 'POST') {
+          const f = req._f || {};
+          let msg = '';
+          if (f.ajouter) { const r = RP.ajouter(db, ADMIN_COURRIEL(), f.ajouter); msg = r.ok ? `${f.ajouter.trim()} peut maintenant voir le rapport et se l’envoyer.` : r.err; }
+          else if (f.retirer) { RP.retirer(db, ADMIN_COURRIEL(), f.retirer); msg = `${f.retirer} ne reçoit plus le rapport.`; }
+          return redirect(res, '/equipe/rapport?ok=' + encodeURIComponent(msg));
+        }
         if (p === '/equipe/stations' && req.method === 'POST') {
           const f = req._f || {};
           const r = db.prepare('SELECT * FROM reservations WHERE id = ?').get(Number(f.id));

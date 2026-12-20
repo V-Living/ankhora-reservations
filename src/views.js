@@ -288,4 +288,4 @@ ${steps}<main class="wrap">${body}</main>
 <style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : `<a href="https://ankhora.care" aria-label="Ankhora"><img class="logo" src="${LOGO}" alt="Ankhora"></a>`}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
 }
 
-module.exports = { esc, page, photo, photoEtat };
+module.exports = { esc, page, photo, photoEtat, LOGO };
