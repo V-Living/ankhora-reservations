@@ -719,6 +719,53 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.ok(html.includes('Nuage C60') && html.includes('Stations par client'), 'période au choix');
     html = await (await fetch(`${base}/equipe/indicateurs?mois=${hier.slice(0, 7)}`, { headers: { cookie: ckMel } })).text();
     assert.ok(html.includes('Les technologies') && !html.includes('Qui a gagné quoi') && !html.includes('nova-pop'), 'soutien : sans la paie ni la fenêtre');
+
+    // V6.9 (Val, 18 déc. 2026) : rapport financier par période et PDF du mois
+    {
+      const mm = L.today().slice(0, 7);
+      db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, sous_total, total, lignes) VALUES ('AK9001', ?, ?, 'en ligne', 300, 345, '[]')").run(L.today() + 'T12:00:00Z', L.today());
+      db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, sous_total, total, lignes) VALUES ('AK9002', ?, ?, 'caisse', 999, 999, '[]')").run(L.today() + 'T12:00:00Z', L.today());
+      html = await (await fetch(`${base}/equipe/rapport?plage=courant`, { headers: { cookie } })).text();
+      assert.ok(html.includes('Télécharger en PDF') && html.includes('Mélanie') && html.includes('5\u00a0300,00\u00a0$') && !html.includes('<h2>Dépenses</h2>') && html.includes('M’envoyer ce rapport en PDF') && html.includes('Qui peut voir le rapport'), 'rapport : revenus sur place + en ligne (sans la caisse en double), paie par personne, pas de dépenses inventées');
+      assert.ok(html.includes('L’année dernière') && html.includes('3 derniers mois') && html.includes('Dernier mois'), 'plages proposées');
+      html = await (await fetch(`${base}/equipe/rapport?de=${mm}&a=${mm}`, { headers: { cookie } })).text();
+      assert.ok(html.includes('5\u00a0300,00\u00a0$'), 'plage choisie');
+      r = await fetch(`${base}/equipe/rapport`, { headers: { cookie: ckMel } });
+      assert.strictEqual(r.status, 403, 'rapport financier : personne d’autre tant que Val ne l’a pas ajoutée');
+      const formR = (o, ck) => ({ method: 'POST', redirect: 'manual', headers: { cookie: ck, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(o).toString() });
+      r = await fetch(`${base}/equipe/rapport/envoyer`, formR({ de: mm, a: mm }, ckMel));
+      assert.strictEqual(r.status, 403, 'pas dans la liste : ne peut pas s’envoyer le rapport');
+      r = await fetch(`${base}/equipe/rapport/destinataires`, formR({ ajouter: 'mel@ankhora.care' }, ckMel));
+      assert.strictEqual(r.status, 403, 'seule l’administratrice ajoute une adresse');
+      let dem = await (await fetch(`${base}/api/rapport/demandes?cle=cle-test`)).json();
+      assert.strictEqual(dem.demandes.length, 0, 'aucune demande au départ');
+      r = await fetch(`${base}/api/rapport/demandes?cle=mauvaise`);
+      assert.strictEqual(r.status, 403);
+      r = await fetch(`${base}/equipe/rapport/envoyer`, formR({ de: mm, a: mm }, cookie));
+      assert.strictEqual(r.status, 303, 'Val s’envoie le rapport');
+      r = await fetch(`${base}/equipe/rapport/destinataires`, formR({ ajouter: 'pas-un-courriel' }, cookie));
+      assert.ok(decodeURIComponent(r.headers.get('location')).includes('bonne forme'), 'courriel mal formé refusé');
+      r = await fetch(`${base}/equipe/rapport/destinataires`, formR({ ajouter: 'MEL@ankhora.care' }, cookie));
+      assert.strictEqual(r.status, 303);
+      html = await (await fetch(`${base}/equipe/rapport?plage=courant`, { headers: { cookie: ckMel } })).text();
+      assert.ok(html.includes('M’envoyer ce rapport en PDF') && !html.includes('Qui peut voir le rapport') && html.includes('href="/equipe/rapport"'), 'ajoutée par Val : voit le rapport, sans régler la liste');
+      r = await fetch(`${base}/equipe/rapport/envoyer`, formR({ de: mm, a: mm }, ckMel));
+      assert.strictEqual(r.status, 303, 'une personne ajoutée s’envoie le rapport');
+      dem = await (await fetch(`${base}/api/rapport/demandes?cle=cle-test`)).json();
+      assert.deepStrictEqual(dem.demandes.map((x) => x.courriel).sort(), ['mel@ankhora.care', 'val@carbonliving.care'], 'le Sheet reçoit les deux demandes, chacune à sa propre adresse');
+      const idVal = dem.demandes.find((x) => x.courriel === 'val@carbonliving.care').id;
+      await fetch(`${base}/api/rapport/demandes/fait?cle=cle-test&id=${idVal}`, { method: 'POST' });
+      r = await fetch(`${base}/equipe/rapport/destinataires`, formR({ retirer: 'mel@ankhora.care' }, cookie));
+      dem = await (await fetch(`${base}/api/rapport/demandes?cle=cle-test`)).json();
+      assert.strictEqual(dem.demandes.length, 0, 'envoyée marquée faite ; adresse retirée : plus rien ne part');
+      r = await fetch(`${base}/equipe/rapport`, { headers: { cookie: ckMel } });
+      assert.strictEqual(r.status, 403, 'retirée : plus d’accès');
+      r = await fetch(`${base}/api/rapport/mensuel.html?cle=mauvaise&mois=${mm}`);
+      assert.strictEqual(r.status, 403, 'PDF : clé obligatoire');
+      html = await (await fetch(`${base}/api/rapport/mensuel.html?cle=cle-test&mois=${mm}`)).text();
+      assert.ok(html.startsWith('<!doctype html>') && html.includes('Rapport financier') && html.includes('cdn.shopify.com') && html.includes('alt="Ankhora"') && html.includes('Mélanie'), 'page du PDF, avec le logo');
+      db2.prepare("DELETE FROM ventes WHERE numero IN ('AK9001', 'AK9002')").run();
+    }
   }
 
   // Ambassadeurs : inscription, lien, attribution par attribut de panier, points, portail, admin
@@ -1053,6 +1100,55 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     await E.apresAchat(dbe, C, facteur);
     assert.ok(partis.length === 2 && partis[1].c.html.includes('texte changé') && partis[1].c.html.includes('AK1005'), 'le texte modifié dans l’onglet Courriels est celui qui part');
     assert.ok(E.historique(dbe, 'nora@x.ca').length === 1, 'historique de la cliente');
+  }
+
+  // V6.9 : calcul du rapport financier
+  {
+    const RP = require('../src/rapport');
+    const ps = RP.plages('2026-12-18');
+    const pl = (k) => ps.find((x) => x.cle === k);
+    assert.deepStrictEqual([pl('courant').de, pl('dernier').de, pl('trois').de, pl('trois').a, pl('annee').de, pl('annee').a], ['2026-12', '2026-11', '2026-09', '2026-11', '2025-01', '2025-12']);
+    assert.deepStrictEqual(RP.periode({ de: '2026-12', a: '2026-10' }, '2026-12-18').de, '2026-10', 'plage à l’envers remise dans l’ordre');
+    assert.strictEqual(RP.periode({}, '2026-12-18').de, '2026-11', 'par défaut : le dernier mois');
+    const F = {
+      mensuel: [{ mois: 202610, ventes_nettes: '10 000,00 $' }, { mois: 202611, ventes_nettes: 8000 }],
+      historique: [{ mois: 202610, ventes_nettes: 9000, remplace: 'oui' }],
+      en_ligne: [{ mois: 202611, montant: 1000 }],
+      paie: [
+        { mois: 202610, personne: 'Mélanie', jours: 20, salaire: 2000, soins: 0, ajustement: 0, commission: 600, pourboires: 100 },
+        { mois: 202611, personne: 'Mélanie', jours: 21, salaire: 2000, soins: 0, ajustement: '-', commission: 400, pourboires: 50 },
+        { mois: 202611, personne: 'Julie', jours: 6, salaire: 135, soins: 1640, ajustement: 25, commission: '-', pourboires: 30 },
+        { mois: 202612, personne: 'Julie', jours: 1, salaire: 999, commission: 0, pourboires: 0 },
+      ],
+    };
+    const r = RP.calculer(F, { '2026-11': 1000 }, '2026-10', '2026-11', '2026-12-18');
+    assert.strictEqual(r.revenus.surPlace, 17000, 'octobre pris du calcul Square quand le Sheet le demande');
+    assert.strictEqual(r.revenus.total, 19000, 'sur place + ankhora.care + Carbon Living');
+    const mel = r.personnes.find((x) => x.personne === 'Mélanie'); const jul = r.personnes.find((x) => x.personne === 'Julie');
+    assert.deepStrictEqual([mel.salaire, mel.commission, mel.pourboires, mel.total], [4000, 1000, 150, 5150]);
+    assert.deepStrictEqual([jul.salaire, jul.pourboires], [1800, 30], 'salaire = accueil + soins + ajustement ; décembre exclu');
+    assert.strictEqual(Math.round(r.pct.salaires * 1000), Math.round(5800 / 19000 * 1000));
+    assert.strictEqual(Math.round(r.pct.commissions * 1000), Math.round(1000 / 19000 * 1000));
+    assert.strictEqual(r.depenses, null, 'sans onglet Dépenses : pas branché');
+    assert.ok(!RP.corps(r).includes('Dépenses</h2>') && !RP.corps(r).includes('Dépenses / revenus'), 'section Dépenses masquée, aucun chiffre inventé');
+    assert.strictEqual(r.reste, null);
+    const r2 = RP.calculer({ ...F, depenses: [{ mois: 202611, categorie: 'Loyer', montant: 3000 }, { mois: 202611, categorie: 'Nourriture', montant: 500 }, { mois: 202612, categorie: 'Loyer', montant: 3000 }] }, {}, '2026-11', '2026-11', '2026-12-18');
+    assert.strictEqual(r2.depenses.total, 3500);
+    assert.strictEqual(r2.reste, 9000 - (2000 + 1800) - 400 - 3500, 'ce qui reste : revenus moins salaires, commissions et dépenses (pas les pourboires)');
+    const r3 = RP.calculer(F, {}, '2025-01', '2025-12', '2026-12-18');
+    assert.ok(r3.parMois.every((x) => x.sansDonnees) && r3.revenus.total === 0, 'avant août 2026 : aucune donnée');
+    const doc = RP.document(r);
+    assert.ok(doc.includes('Mélanie') && doc.includes('Pourboires / revenus') && doc.includes('Octobre 2026 à novembre 2026'.toLowerCase().replace(/^./, (c) => c.toUpperCase())));
+    // Le tableau n'envoie jamais ce rapport lui-même : c'est le script du Sheet qui l'envoie, le 1er du mois
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'rapport.js'), 'utf8');
+    assert.ok(!/require\('\.\/(courriels|avis|envois)'\)/.test(src) && !/fetch\(/.test(src), 'le rapport n’envoie rien');
+    // Liste des personnes qui reçoivent le rapport : au départ, seulement l'administratrice
+    const dbx = open(':memory:'); RP.init(dbx);
+    assert.deepStrictEqual(RP.destinataires(dbx, 'val@x.ca'), ['val@x.ca']);
+    assert.strictEqual(RP.demander(dbx, 'val@x.ca', 'autre@x.ca', '2026-11', '2026-11').ok, false, 'une adresse hors liste ne reçoit rien');
+    assert.strictEqual(RP.demander(dbx, 'val@x.ca', 'val@x.ca', '2026-11', 'x').ok, false);
+    assert.ok(RP.demander(dbx, 'val@x.ca', 'val@x.ca', '2026-11', '2026-11').ok);
+    assert.strictEqual(RP.enAttente(dbx, 'val@x.ca').length, 1);
   }
 
   srv.close();
