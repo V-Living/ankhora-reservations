@@ -238,6 +238,41 @@ body.eq{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copp
 .eq .cr-g iframe{border-color:var(--ligne);border-radius:12px;background:#fff}
 .eq .ak,.eq .jr{border:1px solid var(--ligne)}
 `;
+// V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») :
+// un seul style d'impression pour toutes les pages de l'équipe. Fond blanc, texte foncé, logo noir,
+// sans menu ni boutons, tableaux en entier (aucun défilement ni colonne collante), format lettre.
+const CSS_IMPRESSION = `
+@media print{
+@page{size:letter;margin:12mm}
+html body.eq,html body.eq .ak{--carbon:#fff;--basalt:#fff;--champ:#fff;--linen:#1A1714;--sand:#5E554E;--stone:#6F665F;--ligne:#D9CDBB;background:#fff!important;color:#1A1714;color-scheme:light}
+html body.eq *{-webkit-print-color-adjust:exact;print-color-adjust:exact;box-shadow:none!important;text-shadow:none!important}
+html body.eq header.top,html body.eq .avis,html body.eq [role="dialog"],html body.eq .soutien,html body.eq .rp-outils,html body.eq .sauver-barre,html body.eq .ak .nav,html body.eq .ak .plage,html body.eq .btn,html body.eq button,html body.eq .pas-imprimer{display:none!important}
+html body.eq main.wrap{max-width:none;padding:0;margin:0}
+html body.eq .ak{display:block;padding:0;margin:0;border:0;border-radius:0}
+html body.eq .ak>section,html body.eq .ak>footer{margin-top:26px}
+html body.eq .ak header .logo{filter:invert(1);height:32px}
+html body.eq .ak h1{font-size:30px}html body.eq .ak .card .big{font-size:24px}
+html body.eq .ak .cards{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+html body.eq .ak .card,html body.eq .card,html body.eq .kpi,html body.eq .stat,html body.eq .ak .verrou{background:#fff;border-color:#D9CDBB;color:#1A1714}
+html body.eq .ak .bt{background:#ECE4D7}
+html body.eq .ak td,html body.eq .ak th{border-color:#D9CDBB}
+html body.eq .ak td.zero{color:#B5AAA0}
+html body.eq svg text[fill="#ECE4D7"]{fill:#1A1714}
+html body.eq svg line[stroke="#2f2925"],html body.eq svg line[stroke="#3a332e"]{stroke:#D9CDBB}
+html body.eq .tscroll,html body.eq .ak .tw,html body.eq .noc,html body.eq .rp-feuille,html body.eq .th-jours,html body.eq .strip{overflow:visible!important}
+html body.eq .tscroll table{min-width:0!important}
+html body.eq table{width:100%;background:#fff!important;border-radius:0;overflow:visible!important;font-size:10.5px}
+html body.eq th,html body.eq td{background:#fff!important;color:#1A1714;padding:4px 5px;position:static!important}
+html body.eq th,html body.eq td{white-space:normal}html body.eq th{color:#5E554E}
+html body.eq .noc td.pris{background:#F6E7DC!important}html body.eq .noc td.ferme{background:#F2EEE8!important}
+html body.eq .rp-feuille{padding:0;margin:0}
+html body.eq .rp th,html body.eq .rp td{font-size:11px}
+html body.eq thead{display:table-header-group}
+html body.eq tr,html body.eq .card,html body.eq .kpi,html body.eq .bar,html body.eq svg,html body.eq .rp .carte,html body.eq .ak .legend{break-inside:avoid;page-break-inside:avoid}
+html body.eq h1,html body.eq h2,html body.eq h3,html body.eq .sub,html body.eq .legend{break-after:avoid;page-break-after:avoid}
+html body.eq a{color:#1A1714;text-decoration:none}
+}
+`;
 // Onglet actif dans le menu
 const JS_NAV = `<script>(function(){var p=location.pathname,best=null;document.querySelectorAll('.top nav a').forEach(function(a){var h=a.getAttribute('href');if(h&&(p===h||p.indexOf(h+'/')===0)&&(!best||h.length>best.getAttribute('href').length))best=a;});if(best)best.classList.add('on');})();</script>`;
 // Avis « Nouvelle réservation » dans le tableau : vérifie chaque minute, retient la dernière vue dans ce navigateur
@@ -285,7 +320,7 @@ ${steps}<main class="wrap">${body}</main>
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Ankhora</title><meta name="robots" content="noindex">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&family=Source+Serif+4:opsz,wght@8..60,400&display=swap">
-<style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : `<a href="https://ankhora.care" aria-label="Ankhora"><img class="logo" src="${LOGO}" alt="Ankhora"></a>`}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
+<style>${CSS}${equipe ? CSS_AVIS + CSS_EQUIPE + CSS_IMPRESSION : ''}</style></head><body${equipe ? ' class="eq"' : ''}><header class="top">${equipe ? `<a href="/equipe" aria-label="Ankhora · Journée"><img class="logo" src="${LOGO}" alt="Ankhora"></a>` : `<a href="https://ankhora.care" aria-label="Ankhora"><img class="logo" src="${LOGO}" alt="Ankhora"></a>`}${nav}</header><main class="wrap">${body}</main>${equipe ? JS_AVIS + JS_POSITION + JS_NAV : ''}</body></html>`;
 }
 
-module.exports = { esc, page, photo, photoEtat, LOGO };
+module.exports = { esc, page, photo, photoEtat, LOGO, CSS_IMPRESSION };

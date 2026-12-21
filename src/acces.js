@@ -82,7 +82,7 @@ function lireJournal(db, { qui = '', limite = 300 } = {}) {
 const ACTIONS = {
   '/equipe/reserver': 'Réservation ajoutée', '/equipe/modifier': 'Réservation modifiée', '/equipe/annuler': 'Réservation annulée ou absence', '/equipe/retablir': 'Réservation remise', '/equipe/prospects/note': 'Note sur un prospect', '/equipe/prospects/suivi': 'Suivi d’un prospect', '/equipe/prospects/importer/confirmer': 'Import de prospects',
   '/equipe/jour': 'Journée bloquée ou note', '/equipe/clients/ajuster': 'Forfait d’une cliente poinçonné ou corrigé', '/equipe/clients/courriel': 'Courriel envoyé à une cliente', '/equipe/clients/living': 'Contenu Living modifié', '/equipe/operations/ajouter': 'Opération ajoutée à une journée', '/equipe/operations/retirer': 'Opération retirée d’une journée', '/equipe/reglages': 'Réglages modifiés', '/equipe/importer': 'Import',
-  '/equipe/soins/ajouter': 'Soin ajouté', '/equipe/soins/assigner': 'Thérapeute assignée', '/equipe/soins/annuler': 'Soin annulé',
+  '/equipe/soins/ajouter': 'Soin ajouté', '/equipe/soins/assigner': 'Thérapeute assignée', '/equipe/soins/annuler': 'Soin annulé', '/equipe/soins/groupe': 'Soins donnés à une thérapeute',
   '/equipe/achats/modifier': 'Achat modifié', '/equipe/achats/regles': 'Règles des achats modifiées', '/equipe/achats/completer': 'Achat complété',
   '/equipe/achats/synchro': 'Synchronisation des achats', '/equipe/achats/importer': 'Import des achats', '/equipe/avis-test': 'Courriel d’essai',
   '/equipe/inventaire/reception': 'Inventaire : réception', '/equipe/inventaire/compte': 'Inventaire : compte', '/equipe/inventaire/plats': 'Inventaire : réglages des plats',

@@ -32,10 +32,19 @@ function client(prefix) {
     });
     if (!res.ok) throw new Error(`Shopify ${res.status}`);
     const j = await res.json();
-    if (j.errors) throw new Error(JSON.stringify(j.errors).slice(0, 300));
+    // V7.2 (21 déc. 2026) : un champ refusé (ex. courriel ou adresse sans l'accès « données clients protégées »)
+    // ne bloque plus toute la synchro. Shopify rend alors les commandes avec ce champ vide : on les garde
+    // et on note l'avertissement. Seule une réponse sans les commandes elles-mêmes reste une erreur.
+    if (j.errors) {
+      const msg = (Array.isArray(j.errors) ? j.errors.map((e) => e.message || '').join(' · ') : JSON.stringify(j.errors)).slice(0, 300);
+      const vide = !j.data || Object.values(j.data).some((x) => x == null);
+      if (vide) throw new Error(msg);
+      etat.avertissement = msg;
+    }
     return j.data;
   }
-  return { configured, gql, prefix };
+  const etat = { avertissement: null };
+  return { configured, gql, prefix, etat };
 }
 
 const ankhora = client('SHOPIFY');

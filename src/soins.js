@@ -115,12 +115,75 @@ function annuler(db, id) {
   db.prepare(`UPDATE soins SET statut = 'annule' WHERE id = ?`).run(id);
 }
 
-// Suivre la date d'une réservation quand elle change
+// V7 (Val, 21 déc. 2026) : un soin suit sa réservation.
+// Annulé ou Absent : le soin n'a pas été donné ni payé à la thérapeute. Il reste « en attente » sur la commande
+// et revient seul à la nouvelle date ; il ne compte pas dans le bilan de la thérapeute (Val, 21 déc. 2026 :
+// « il n'y a aucun argent qui est sorti, elle n'a pas opéré son soin, ça va être plus tard »). « Remettre » le ramène.
+const plat = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function statutDepuisReservation() { return 'attente'; }
+
 function suivreReservation(db, resId) {
-  const r = db.prepare('SELECT date, statut FROM reservations WHERE id = ?').get(resId);
+  const r = db.prepare('SELECT date, statut, nom FROM reservations WHERE id = ?').get(resId);
   if (!r) return;
-  if (r.statut !== 'confirmee') db.prepare(`UPDATE soins SET statut = 'annule' WHERE reservation_id = ?`).run(resId);
-  else db.prepare('UPDATE soins SET date = ? WHERE reservation_id = ?').run(r.date, resId);
+  if (r.statut === 'confirmee') {
+    db.prepare("UPDATE soins SET date = ?, statut = 'confirme' WHERE reservation_id = ? AND statut IN ('confirme', 'attente', 'absent')").run(r.date, resId);
+    return;
+  }
+  const st = statutDepuisReservation(r.statut);
+  // Les soins ajoutés au nom de la personne, sans lien, ce jour-là, suivent aussi
+  for (const so of db.prepare("SELECT id, client FROM soins WHERE reservation_id IS NULL AND date = ? AND statut = 'confirme'").all(r.date))
+    if (plat(so.client) === plat(r.nom)) db.prepare('UPDATE soins SET reservation_id = ? WHERE id = ?').run(resId, so.id);
+  db.prepare("UPDATE soins SET statut = ? WHERE reservation_id = ? AND statut IN ('confirme', 'attente', 'absent')").run(st, resId);
+  // Un ajout choisi en ligne et à régler sur place n'est pas payé : il ne reste pas en attente (la personne le rechoisira)
+  if (st === 'attente') db.prepare("UPDATE soins SET statut = 'annule' WHERE reservation_id = ? AND statut = 'attente' AND note LIKE 'Ajouté en ligne%'").run(resId);
+}
+
+/** Nouvelle réservation : on y rattache les soins en attente de la même commande (ou de la même ligne). Retourne le nombre repris. */
+function reprendreEnAttente(db, resId, { commande, ligne_id } = {}) {
+  const r = db.prepare('SELECT date FROM reservations WHERE id = ?').get(resId);
+  if (!r || (!commande && !ligne_id)) return 0;
+  const rows = ligne_id
+    ? db.prepare("SELECT id FROM soins WHERE statut = 'attente' AND ligne_id = ?").all(ligne_id)
+    : db.prepare("SELECT id FROM soins WHERE statut = 'attente' AND upper(commande) = upper(?)").all(String(commande).replace(/^#/, ''));
+  for (const so of rows) db.prepare("UPDATE soins SET reservation_id = ?, date = ?, statut = 'confirme' WHERE id = ?").run(resId, r.date, so.id);
+  return rows.length;
+}
+
+/** Soins en attente d'une nouvelle date (réservation annulée), pour les montrer */
+function enAttente(db) {
+  return db.prepare(`SELECT s.*, t.nom therapeute FROM soins s LEFT JOIN therapeutes t ON t.id = s.therapeute_id WHERE s.statut = 'attente' ORDER BY s.date, s.id`).all();
+}
+
+// Sortes de soins, pour regrouper la liste du jour et le bilan : 6 groupes
+function court(type) { return /cr[aâ]nio/i.test(type) ? 'Crânio' : /perf/i.test(type) ? 'Neuro Performance' : /neuro/i.test(type) ? 'Neuro Régulation' : String(type || 'Autre'); }
+function groupe(so) { return court(so.type) + ' ' + (Number(so.duree) >= 90 ? 90 : 45); }
+const GROUPES = ['Crânio', 'Neuro Régulation', 'Neuro Performance'].flatMap((t) => [t + ' 45', t + ' 90']);
+
+/** Donner à une thérapeute tous les soins « à assigner » d'un groupe, ce jour-là. Retourne le nombre. */
+function assignerGroupe(db, date, grp, therapeuteId, combien) {
+  const n = Math.max(0, Number(combien) || 0);
+  const libres = duJour(db, date).filter((so) => !so.therapeute_id && groupe(so) === grp);
+  const pris = n ? libres.slice(0, n) : libres;
+  for (const so of pris) assigner(db, so.id, therapeuteId);
+  return pris.length;
+}
+
+/** Bilan d'une période par thérapeute : soins faits par groupe, minutes ; à assigner ; absences à part. */
+function bilan(db, du, au, aujourdhui) {
+  const rows = db.prepare(`SELECT s.*, t.nom therapeute FROM soins s LEFT JOIN therapeutes t ON t.id = s.therapeute_id
+    WHERE s.date >= ? AND s.date <= ? AND s.statut IN ('confirme', 'absent') ORDER BY s.date, COALESCE(s.heure, '99'), s.id`).all(du, au);
+  const par = {};
+  const ligne = (cle, nom) => (par[cle] = par[cle] || { nom, groupes: {}, total: 0, minutes: 0, aVenir: 0, absents: 0, soins: [] });
+  for (const so of rows) {
+    const l = so.therapeute_id ? ligne('t' + so.therapeute_id, so.therapeute || 'Thérapeute') : ligne('aucune', 'À assigner');
+    l.soins.push(so);
+    if (so.statut === 'absent') { l.absents++; continue; }
+    const g = groupe(so);
+    l.groupes[g] = (l.groupes[g] || 0) + 1; l.total++; l.minutes += Number(so.duree) || 0;
+    if (aujourdhui && so.date > aujourdhui) l.aVenir++;
+  }
+  const lignes = Object.entries(par).sort(([a, x], [b, y]) => (a === 'aucune') - (b === 'aucune') || x.nom.localeCompare(y.nom, 'fr'));
+  return { lignes: lignes.map(([cle, l]) => ({ cle, ...l })), total: rows.filter((r) => r.statut === 'confirme').length };
 }
 
 /** "Crânio-sensoriel / 45 min" → { type, duree } */
@@ -137,4 +200,4 @@ function prixVente(type, duree, vente) {
   const k = /cr[aâ]nio/i.test(type) ? 'cranio' : 'neuro'; const d = Number(duree) >= 90 ? 90 : 45;
   return PRIX[k][d] - (vente === 'echange' ? RABAIS_ECHANGE[k][d] : 0);
 }
-module.exports = { PRIX, RABAIS_ECHANGE, prixVente, finDeSemaineOk, MOMENTS, TYPES, DUREES, init, therapeutes, ajouter, duJour, dispo, capaciteJour, assigner, annuler, suivreReservation, depuisVariante };
+module.exports = { reprendreEnAttente, enAttente, court, groupe, GROUPES, assignerGroupe, bilan, PRIX, RABAIS_ECHANGE, prixVente, finDeSemaineOk, MOMENTS, TYPES, DUREES, init, therapeutes, ajouter, duJour, dispo, capaciteJour, assigner, annuler, suivreReservation, depuisVariante };

@@ -133,7 +133,7 @@ function createApp(db) {
     const { rows, compte, total } = AC.lister(db, { q, etape, source });
     const lienF = (e) => `/equipe/achats?${new URLSearchParams({ ...(q ? { q } : {}), ...(source ? { source } : {}), ...(e ? { etape: e } : {}) })}`;
     const sync = (k, label, cl) => cl.configured()
-      ? `<li>${label} : ${synchro[k] ? (synchro[k].err ? `<span class="err">erreur — ${esc(synchro[k].err)}</span>` : `à jour (${esc(synchro[k].quand)}, ${synchro[k].n} lignes lues)`) : 'en attente de la première synchro'}</li>`
+      ? `<li>${label} : ${etatSynchro(k)}</li>`
       : `<li>${label} : <span class="err">pas branché</span> <span class="muted">(variables vides dans Render : ${['SHOP', 'CLIENT_ID', 'CLIENT_SECRET'].filter((x) => !(process.env[`${cl.prefix}_${x}`] || '').trim()).map((x) => `${cl.prefix}_${x}`).join(', ')})</span></li>`;
     const retour = lienF(etape);
     return page('Base de données', `
@@ -158,11 +158,19 @@ function createApp(db) {
         <p class="muted">Après l’échéance, la réservation en ligne est bloquée : le client doit appeler. Le montant payé devient un rabais sur un parcours à prix régulier, non cumulable avec une autre promotion. Les lignes sans règle n’ont pas de date.</p>
         <form method="post" action="/equipe/achats/regles"><button class="btn btn--line btn--sm">Appliquer aux achats sans échéance</button></form></div>`, { equipe: true });
   }
+  // V7.2 : état de la synchro en mots simples (Base de données et Indicateurs)
+  function etatSynchro(k) {
+    const x = synchro[k];
+    if (!x) return 'en attente de la première synchro';
+    if (x.err) return `<span class="err">erreur — ${esc(x.err)}</span>`;
+    return `à jour (${esc(x.quand)}, ${x.n} lignes lues)${x.avert ? ` <span class="err">· un renseignement refusé par Shopify, les commandes entrent quand même : ${esc(x.avert)}</span>` : ''}`;
+  }
   async function synchroniser() {
     const quand = new Date().toLocaleString('fr-CA', { timeZone: L.TZ, dateStyle: 'short', timeStyle: 'short' });
     for (const [k, cl] of [['carbon', shopify.carbon], ['ankhora', shopify.ankhora]]) {
       if (!cl.configured()) continue;
-      try { synchro[k] = { quand, n: await AC.synchroniser(db, cl, k, process.env.SYNCHRO_DEPUIS || '2026-11-01') }; }
+      cl.etat.avertissement = null;
+      try { synchro[k] = { quand, n: await AC.synchroniser(db, cl, k, process.env.SYNCHRO_DEPUIS || '2026-11-01'), avert: cl.etat.avertissement ? cl.etat.avertissement.slice(0, 160) : null }; }
       catch (e) { console.error('synchro', k, e.message); synchro[k] = { quand, err: e.message.slice(0, 160) }; }
     }
     // V6.6 : courriel « Après l'achat » (onglet Courriels) à chaque nouvelle commande ankhora.care
@@ -172,7 +180,8 @@ function createApp(db) {
     // Ventes d'Ankhora (site et caisse) pour les indicateurs : le mois en cours et le précédent
     if (shopify.ankhora.configured()) {
       const debut = L.addDays(L.today(), -70).slice(0, 7) + '-01';
-      try { synchro.ventes = { quand, n: await V.synchroniser(db, shopify.ankhora.gql, debut, L.TZ) }; }
+      shopify.ankhora.etat.avertissement = null;
+      try { synchro.ventes = { quand, n: await V.synchroniser(db, shopify.ankhora.gql, debut, L.TZ), avert: shopify.ankhora.etat.avertissement ? shopify.ankhora.etat.avertissement.slice(0, 160) : null }; }
       catch (e) { console.error('ventes', e.message); synchro.ventes = { quand, err: e.message.slice(0, 160) }; }
     }
   }
@@ -844,8 +853,7 @@ function createApp(db) {
       .rp-plages{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.rp-plages a{padding:6px 12px;border:1px solid #C9BBA8;border-radius:999px;text-decoration:none}
       .rp-plages a.on{background:#1A1714;color:#ECE4D7;border-color:#1A1714}.rp-choix{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:6px 0 4px}
       main form.rp-envoi[method="post"]{display:flex!important}
-      .rp-feuille{background:#fff;border-radius:12px;padding:20px 24px;margin-top:14px}
-      @media print{header.top,.rp-outils,.avis,.nova-pop,footer,.soutien{display:none!important}body.eq{background:#fff}main.wrap{padding:0}.rp-feuille{padding:0}}</style>
+      .rp-feuille{background:#fff;border-radius:12px;padding:20px 24px;margin-top:14px}</style>
       <p class="lbl">Rapport financier</p><h1>${esc(r.titre)}</h1>
       <div class="rp-outils">
         <div class="rp-plages">${RP.plages(auj).map((x) => `<a href="/equipe/rapport?plage=${x.cle}"${x.cle === P.cle ? ' class="on"' : ''}>${esc(x.nom)}</a>`).join('')}</div>
@@ -887,6 +895,12 @@ function createApp(db) {
     const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes && r.mois >= DEBUT) : [];
     const enLigne = {}; const enLigneDetail = {};
     if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k && k >= DEBUT) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); } }
+    // V7.2 (Val, 21 déc. 2026) : les ventes en ligne d'ankhora.care (synchro Shopify, sans la caisse déjà dans le Sheet) s'ajoutent au Shopify de Carbon Living
+    for (const [m, t] of Object.entries(RP.enLigneParMois(db, '2026-08', P.auj.slice(0, 7)))) {
+      const k = m.replace('-', ''); if (!t || k < DEBUT) continue;
+      enLigne[k] = (enLigne[k] || 0) + t;
+      enLigneDetail[k] = [`ankhora.care ${money(t)}`, enLigneDetail[k] ? `Carbon Living : ${enLigneDetail[k]}` : ''].filter(Boolean).join(' · ');
+    }
     const remplace = Object.fromEntries(hist.filter((h) => h.remplace).map((h) => [h.mois, h.ventes]));
     const mens = F && Array.isArray(F.mensuel) ? F.mensuel.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, clients: nombre(r.clients), soins: nombre(r.soins), ventes: nombre(r.ventes_nettes), carbon: nombre(r.carbon), ankhora: nombre(r.ankhora), soins_bio: nombre(r.soins_bio), salaires: nombre(r.salaires_soins), commissions: nombre(r.commissions), pourboires: nombre(r.pourboires_verses), total: nombre(r.total_paye) })).filter((r) => r.mois).map((r) => (remplace[r.mois] != null && r.ventes ? { ...r, ventesRapport: r.ventes, ventes: remplace[r.mois], square: true } : r)) : [];
     const moisDe = (du, au) => { const out = []; for (let m = du.slice(0, 7); m <= au.slice(0, 7); m = L.addDays(m + '-28', 5).slice(0, 7)) out.push(m.replace('-', '')); return out; };
@@ -926,6 +940,15 @@ function createApp(db) {
     const profs = ['decouverte', 'exploration', 'signature', 'immersion', 'vip'];
     const sv = synchro.ventes;
     const cmd = V.periode(db, P.du, P.au);
+    // V7.2 : commandes en ligne d'ankhora.care de la période, montrées dans Ventes (elles ne sont pas dans le Sheet)
+    const akC = cmd.filter((v) => v.canal === 'en ligne'); const akP = V.periode(db, P.pdu, P.pau).filter((v) => v.canal === 'en ligne');
+    const akT = akC.reduce((t, v) => t + v.sous_total, 0); const akTP = akP.reduce((t, v) => t + v.sous_total, 0);
+    const akEtat = shopify.ankhora.configured() ? etatSynchro('ankhora') + (sv && sv.err ? ` · <span class="err">ventes : erreur — ${esc(sv.err)}</span>` : '')
+      : `<span class="err">pas branché</span> (variables vides dans Render : ${['SHOPIFY_SHOP', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET'].filter((x) => !(process.env[x] || '').trim()).join(', ')})`;
+    const akBloc = `<h3 class="serif">Ventes en ligne · ankhora.care</h3>
+        <div class="cards">${card('Ventes en ligne ankhora.care', esc(money(akT)), `${akC.length} commande${akC.length > 1 ? 's' : ''} · ${ecartAk(akT, akTP, money)}`)}</div>
+        ${akC.length ? `<div class="tw"><table><thead><tr><th>Commande</th><th>Date</th><th>Achat</th><th>Avant taxes</th></tr></thead><tbody>${akC.map((v) => `<tr><td>${esc(v.numero)}</td><td>${esc(courte(v.date))}</td><td>${esc(v.lignes.map((l) => (l.quantite > 1 ? l.quantite + ' × ' : '') + l.titre + (l.variante && l.variante !== 'Default Title' ? ' · ' + l.variante : '')).join(', '))}</td><td>${money2(v.sous_total)}${v.rembourse ? ` <span class="down">remboursé ${money2(v.rembourse)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="msg">Aucune commande en ligne sur ankhora.care pour cette période.</p>'}
+        <p class="note">Shopify ankhora.care : ${akEtat}. Ces ventes ne sont pas dans le rapport de gestion (Google Sheet) : elles s’ajoutent aux ventes sur place.</p>`;
 
     return page('Indicateurs', `<style>
       .ak{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copper:#B07A55;--stone:#7A716A;--sand:#C9BBA8;background:var(--carbon);color:var(--linen);border-radius:14px;padding:clamp(18px,4vw,44px);display:flex;flex-direction:column;gap:44px;margin:0 calc(-1 * clamp(0px,2vw,24px))}
@@ -983,7 +1006,7 @@ function createApp(db) {
         <p class="kicker">Indicateurs · Lac-Brome</p>
         <h1 class="serif">${esc(P.titre)}</h1>
         <p class="lead">${lead}</p>
-        <div class="nav">${presets.map(([t, h, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}</div>
+        <div class="nav">${presets.map(([t, h, on]) => `<a href="${h}" class="${on ? 'on' : ''}">${t}</a>`).join('')}<button type="button" onclick="window.print()">Télécharger en PDF</button></div>
         <form class="plage" method="get" action="/equipe/indicateurs">
           <label>Du<input type="date" name="du" value="${P.du}" required></label>
           <label>Au<input type="date" name="au" value="${P.auAffiche}" required></label>
@@ -1006,6 +1029,7 @@ function createApp(db) {
         ${svgCumul(cumul(jc, P.du), cumul(dans(P.pdu, P.pau), P.pdu), nbJ)}
         ${catsJ.length ? `<h3 class="serif">Par catégorie</h3>${barres(catsJ, money)}` : ''}`
         : `<p class="verrou">Aucune vente reçue du rapport de gestion pour cette période. Les ventes arrivent chaque nuit depuis le Google Sheet, une fois son petit script installé.</p>`}
+        ${akBloc}
       </section>
 
       <section>
@@ -1056,7 +1080,7 @@ function createApp(db) {
         <p class="sub">Tiré du rapport de gestion (Google Sheet), reçu chaque nuit${F && F.recu_le ? ` · dernière réception : ${esc(heureLocale(F.recu_le))}` : ''}. La paie se calcule par mois : la période choisie couvre ${mC.length > 1 ? 'ces mois' : 'ce mois'}. Visible seulement par l’administratrice.</p>
         ${mensC.length ? `<div class="cards">
           ${card('Ventes nettes sur place', esc(money(tot(mensC, 'ventes'))), mC.includes(auj.slice(0, 7).replace('-', '')) ? 'mois en cours : à date' : '')}
-          ${card('Ventes en ligne (promos)', esc(money(mC.reduce((t, k) => t + (enLigne[k] || 0), 0))), esc(mC.map((k) => enLigneDetail[k]).filter(Boolean).join(' · ') || 'Shopify Carbon Living, prépayé'))}
+          ${card('Ventes en ligne', esc(money(mC.reduce((t, k) => t + (enLigne[k] || 0), 0))), esc(mC.map((k) => enLigneDetail[k]).filter(Boolean).join(' · ') || 'ankhora.care et Shopify Carbon Living, prépayé'))}
           ${card('Total à payer', esc(money(tot(mensC, 'total'))), 'salaires, soins, commissions et pourboires')}
           ${card('Paie / ventes nettes', pct(masse(mensC)), 'salaires, soins et commissions, sans les pourboires')}
           ${card('Ventes par client', tot(mensC, 'clients') ? esc(money(tot(mensC, 'ventes') / tot(mensC, 'clients'))) : '—', `${nb(tot(mensC, 'clients'))} clients`)}
@@ -1070,10 +1094,10 @@ function createApp(db) {
         <div class="legend"><span><i style="background:#C57B4E"></i>Ventes sur place</span><span><i style="background:#C9BBA8"></i>Ventes en ligne · promos et parcours prépayés</span></div>
         ${svgMois(serie)}` : ''}
         ${mens.some((r) => r.ventes) ? `<h3 class="serif">Mois par mois</h3>
-        <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Ventes sur place</th><th>En ligne (promos)</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Ventes / client</th><th>Total payé</th><th>Paie / ventes</th></tr></thead><tbody>
+        <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Ventes sur place</th><th>En ligne</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Ventes / client</th><th>Total payé</th><th>Paie / ventes</th></tr></thead><tbody>
           ${hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).sort((a, b) => (a.mois < b.mois ? -1 : 1)).map((h) => `<tr><td>${esc(h.libelle || h.mois)} <span class="cmp">(Square)</span></td><td class="zero">—</td><td class="zero">—</td><td>${money(h.ventes)}</td><td>${enLigne[h.mois] ? money(enLigne[h.mois]) : '—'}</td><td><b>${money(h.ventes + (enLigne[h.mois] || 0))}</b></td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td></tr>`).join('')}
           ${mens.filter((r) => r.ventes).map((r) => `<tr><td>${esc(r.libelle || r.mois)}${r.mois === auj.slice(0, 7).replace('-', '') ? ' <span class="cmp">(à date)</span>' : ''}</td><td>${nb(r.clients)}</td><td>${nb(r.soins)}</td><td>${money(r.ventes)}${r.square ? ' <span class="cmp">(Square)</span>' : ''}</td><td>${enLigne[r.mois] ? money(enLigne[r.mois]) : '—'}</td><td><b>${money(r.ventes + (enLigne[r.mois] || 0))}</b></td><td>${money(r.carbon)}</td><td>${money(r.ankhora)}</td><td>${money(r.soins_bio)}</td><td>${r.clients ? money(r.ventes / r.clients) : '—'}</td><td>${money(r.total)}</td><td>${pct(masse([r]))}</td></tr>`).join('')}
-        </tbody></table></div><p class="note">Depuis août 2026. Août vient de Square, sans les produits Carbon ni les montants libres sans nom (qui mêlaient Carbon Living et Ankhora) ; il n’a pas de clients ni de paie. Septembre utilise le calcul Square. « En ligne » : promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente. Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
+        </tbody></table></div><p class="note">Depuis août 2026. Août vient de Square, sans les produits Carbon ni les montants libres sans nom (qui mêlaient Carbon Living et Ankhora) ; il n’a pas de clients ni de paie. Septembre utilise le calcul Square. « En ligne » : commandes en ligne d’ankhora.care, plus les promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente. Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
       </section>` : ''}
 
       <section>
@@ -1396,6 +1420,7 @@ function createApp(db) {
       if (ok) utilises.add(so.id);
       return ok;
     });
+    const thJ = S.therapeutes(db);
     const btnConf = (r) => (r.courriel
       ? `<form method="post" action="/equipe/confirmation"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb" title="${r.confirmation_le ? 'Déjà envoyée le ' + esc(heureLocale(r.confirmation_le)) : 'Pas encore envoyée'}">${r.confirmation_le ? 'Renvoyer la confirmation' : 'Envoyer la confirmation'}</button></form>`
       : '<span class="jb jb--off" title="Aucun courriel au dossier">Pas de courriel</span>');
@@ -1407,10 +1432,11 @@ function createApp(db) {
       const etatManque = ST.PROFONDEUR[r.produit] && !r.etat;
       const details = [
         v.stations ? `<li><span>Stations</span><div class="jst">${v.stations.map((x) => `<i>${esc(x)}</i>`).join('')}</div></li>` : v.surPlace ? '<li><span>Stations</span><div>choisies sur place</div></li>' : '',
-        sos.length ? `<li><span>Soin${sos.length > 1 ? 's' : ''}</span><div>${sos.map((so) => `${esc(so.type)} ${so.duree} min${so.heure ? ' · ' + esc(so.heure) : ''} · ${so.therapeute ? esc(so.therapeute) : '<em class="jw">thérapeute à assigner</em>'}`).join('<br>')}</div></li>` : '',
         r.espace_nom ? `<li><span>Soin nocturne</span><div>${esc(r.espace_nom)} · départ le lendemain à ${esc(s.heure_depart_immersion)}</div></li>` : '',
         r.plage ? `<li><span>Moment</span><div>${esc(r.plage)}</div></li>` : '',
         repas.length ? `<li><span>Repas</span><div>${repas.map((x) => `${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}`).join('<br>')}</div></li>` : '',
+        `<li id="soins-${r.id}"><span>Soins</span><div>${sos.length ? sos.map((so) => ligneSoinFiche(so, thJ, date)).join('') : '<span class="muted">Aucun soin réservé.</span>'}
+          ${formAjoutSoin(date, 'journee', [], thJ, `<input type="hidden" name="reservation_id" value="${r.id}">`, { client: r.nom, cle: 'f' + r.id, bouton: '+ Ajouter un soin pour ' + String(r.nom).split(' ')[0] })}</div></li>`,
         achat ? `<li><span>Achat</span><div>${esc(achat)}</div></li>` : '',
       ].filter(Boolean).join('');
       return `<article class="jc">
@@ -1438,8 +1464,11 @@ function createApp(db) {
           <div class="jact">
             <a class="jb" href="/equipe/modifier?id=${r.id}">Modifier</a>
             ${btnConf(r)}
-            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Marquer cette réservation comme annulée ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="annulee"><button class="jb">Annulé</button></form>
-            <form method="post" action="/equipe/annuler" onsubmit="return confirm('Marquer cette personne comme absente (ne s’est pas présentée) ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="absent"><button class="jb">Absent</button></form>
+            <details class="jan"><summary class="jb">Annuler</summary>
+              <p>Elle a prévenu ?</p>
+              <form method="post" action="/equipe/annuler"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="annulee"><button class="jb">Oui · sa visite lui revient</button></form>
+              <form method="post" action="/equipe/annuler"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="motif" value="absent"><button class="jb">Non · visite comptée comme faite</button></form>
+            </details>
           </div>
         </div>
       </article>`;
@@ -1452,9 +1481,11 @@ function createApp(db) {
     const fichesSoins = sansResa.map((c) => `<article class="jc jc--soin">
         <div class="jc-qui"><h3>${esc(c.nom)}</h3><p class="jco">Pas de réservation à son nom ce jour-là</p></div>
         <div class="jc-quoi"><p class="jtype">Soin seulement · ne prend pas de place</p>
-          <ul class="jd"><li><span>Soin${c.soins.length > 1 ? 's' : ''}</span><div>${c.soins.map((so) => `${esc(so.type)} ${so.duree} min${so.heure ? ' · ' + esc(so.heure) : ''} · ${so.therapeute ? esc(so.therapeute) : '<em class="jw">thérapeute à assigner</em>'}${so.commande ? ' · ' + esc(so.commande) : ''}`).join('<br>')}</div></li></ul></div>
+          <ul class="jd"><li><span>Soin${c.soins.length > 1 ? 's' : ''}</span><div>${c.soins.map((so) => ligneSoinFiche(so, thJ, date)).join('')}</div></li></ul></div>
         <div class="jc-res"><div class="jact jact--1"><a class="jb" href="/equipe/soins?du=${date}">Voir dans Soins</a></div></div>
       </article>`).join('');
+    const gardes = db.prepare("SELECT type, duree, statut FROM soins WHERE reservation_id = ? AND statut IN ('attente', 'absent')");
+    const soinsGardes = (r) => { const g = gardes.all(r.id); return g.length ? ` · ${g.map((so) => `soin ${esc(S.groupe(so))} min gardé en attente : il revient à sa nouvelle date`).join(', ')}` : ''; };
     const produits = db.prepare('SELECT * FROM produits ORDER BY rowid').all();
     const esp = L.espaces(db);
     const horsPlaces = j.rows.filter((r) => !r.compte_place).reduce((t, r) => t + (r.personnes || 1), 0) + sansResa.length;
@@ -1523,6 +1554,8 @@ function createApp(db) {
       .jact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
       .jact--1{grid-template-columns:1fr}
       .jact form{margin:0;display:flex}
+      .jan{grid-column:1 / -1}.jan summary{list-style:none}.jan summary::-webkit-details-marker{display:none}.jan[open] summary{background:#3A332E}
+      .jan p{margin:10px 0 6px;color:var(--sand);font-size:14px}.jan form{margin-top:6px}
       .jb{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:48px;padding:6px 10px;margin:0;border:1px solid var(--copper);border-radius:999px;background:transparent;color:var(--linen);font:600 11px/1.25 'Source Sans 3',Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
       .jr a.jb{color:var(--linen)}
       .jb:hover{background:var(--ember);border-color:var(--ember);color:var(--carbon)}.jr a.jb:hover{color:var(--carbon)}
@@ -1550,12 +1583,12 @@ function createApp(db) {
       <h2>Qui vient aujourd’hui</h2>
       <p class="muted">${j.rows.length ? `${j.rows.length} réservation${j.rows.length > 1 ? 's' : ''}${sansResa.length ? ` et ${sansResa.length} personne${sansResa.length > 1 ? 's' : ''} pour un soin seulement` : ''}, dans l’ordre où elles ont été prises.` : sansResa.length ? 'Aucune réservation de parcours, seulement des soins.' : ''}</p>
       ${j.rows.length || sansResa.length ? `<div class="jl">${fiches}${fichesSoins}</div>` : '<p class="jvide">Aucune réservation ce jour-là.</p>'}
-      ${j.annulees.length ? `<h2>Annulées et absences</h2><p class="muted">Elles ne prennent plus de place et ne comptent pas comme venues. Une absence compte comme une visite utilisée sur l’achat.</p>
-        <ul class="jann">${j.annulees.map((r) => `<li><b>${esc(r.nom)}</b><span class="pill">${r.statut === 'absent' ? 'Absent' : 'Annulé'}</span><span class="muted">${esc(r.produit_nom)}${r.personnes > 1 ? ` · ${r.personnes} personnes` : ''}${r.annule_par ? ` · par ${esc(r.annule_par)}` : ''}${r.annule_le ? ` · ${esc(heureLocale(r.annule_le))}` : ''}</span>
+      ${j.annulees.length ? `<h2>Annulées et absences</h2><p class="muted">Elles ne prennent plus de place et ne comptent pas comme venues. Une absence compte comme une visite utilisée sur l’achat. Leur soin n’a pas été donné : il reste en attente sur la commande et revient quand l’équipe ou la cliente reprend une date avec le même numéro.</p>
+        <ul class="jann">${j.annulees.map((r) => `<li><b>${esc(r.nom)}</b><span class="pill">${r.statut === 'absent' ? 'Absente sans prévenir · visite comptée' : 'Annulé, a prévenu · visite à réserver'}</span><span class="muted">${esc(r.produit_nom)}${r.personnes > 1 ? ` · ${r.personnes} personnes` : ''}${r.annule_par ? ` · par ${esc(r.annule_par)}` : ''}${r.annule_le ? ` · ${esc(heureLocale(r.annule_le))}` : ''}${soinsGardes(r)}</span>
           <form method="post" action="/equipe/retablir" onsubmit="return confirm('Remettre cette réservation ?')"><input type="hidden" name="id" value="${r.id}"><input type="hidden" name="date" value="${date}"><button class="jb">Remettre</button></form></li>`).join('')}</ul>` : ''}
 
       <hr class="rule">
-      ${blocSoins(date)}
+      ${blocSoins(date)}${SCRIPT_TH_VIF}
       ${blocRepas(date)}
       <form method="post" action="/equipe/jour" class="card" style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap">
         <input type="hidden" name="date" value="${date}">
@@ -1588,9 +1621,9 @@ ${selPlage('')}
 
   // ---------- Soins ----------
   // Formulaire « Ajouter un soin » (journée et onglet Soins) : vendu d'avance, ajouté sur place ou échangé contre une station
-  function formAjoutSoin(date, retour, clients, th, extra = '') {
-    const id = 'as-' + date + '-' + retour;
-    return `<details style="margin-top:12px" id="${retour === 'journee' ? 'ajout-soin' : 'ajout-' + date}"><summary class="btn btn--sm" style="display:inline-block;cursor:pointer">+ Ajouter un soin</summary>
+  function formAjoutSoin(date, retour, clients, th, extra = '', o = {}) {
+    const id = 'as-' + date + '-' + retour + (o.cle ? '-' + o.cle : '');
+    return `<details style="margin-top:12px" ${o.cle ? '' : `id="${retour === 'journee' ? 'ajout-soin' : 'ajout-' + date}"`}><summary class="btn btn--sm" style="display:inline-block;cursor:pointer">${esc(o.bouton || '+ Ajouter un soin')}</summary>
       <form method="post" action="/equipe/soins/ajouter" style="margin-top:10px" class="f-soin" id="${id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="${retour}">${extra}
         <div class="row2">
           <div><label>Soin</label><select name="type">${S.TYPES.map((t) => `<option>${esc(t)}</option>`).join('')}</select></div>
@@ -1598,7 +1631,7 @@ ${selPlage('')}
           <div><label>Comment il a été vendu</label><select name="vente"><option value="ajout">Ajouté sur place (vente additionnelle)</option><option value="echange">Échangé contre une station du parcours</option><option value="">Réservé d’avance ou prépayé</option></select></div>
           <div class="si-echange"><label>Station remplacée</label><select name="station_remplacee"><option value="">Je ne sais pas</option>${ST.ORDRE.map((k) => `<option value="${k}">${esc(ST.ST[k])}</option>`).join('')}</select></div>
           <div><label>Montant payé (supplément), avant taxes</label><input name="supplement" inputmode="decimal" placeholder="ex. 120"></div>
-          <div><label>Client</label><input name="client" list="clients-${id}" required placeholder="Nom du client"><datalist id="clients-${id}">${clients.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
+          ${o.client ? `<input type="hidden" name="client" value="${esc(o.client)}">` : `<div><label>Client</label><input name="client" list="clients-${id}" required placeholder="Nom du client"><datalist id="clients-${id}">${clients.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>`}
           <div><label>Thérapeute qui l’a fait</label><select name="therapeute"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
           <div><label>Numéro de commande (facultatif)</label><input name="commande" placeholder="#AK1003"></div>
           <div><label>Heure (facultatif)</label><input name="heure" placeholder="13h00"></div>
@@ -1611,18 +1644,90 @@ ${selPlage('')}
         f.supplement.addEventListener('input',function(){f.supplement.dataset.touche=1;});['type','duree','vente'].forEach(function(n){f[n].addEventListener('change',maj);});maj();})();</script>`;
   }
 
-  function blocSoins(date) {
+  // V7 (Val, 21 déc. 2026) : une seule liste des soins, lue partout. Le menu de thérapeute enregistre tout de suite,
+  // et le même soin change dans la fiche client, la liste du jour, l'onglet Soins et le bilan.
+  function selTherapeute(so, th) {
+    const liste = th.some((t) => t.id === so.therapeute_id) || !so.therapeute_id ? th : [...th, { id: so.therapeute_id, nom: so.therapeute || 'Thérapeute' }];
+    return `<select class="th-vif" data-soin="${so.id}" data-avant="${so.therapeute_id || ''}" aria-label="Thérapeute"><option value="">À assigner</option>${liste.map((t) => `<option value="${t.id}" ${t.id === so.therapeute_id ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select>`;
+  }
+  function ligneSoinFiche(so, th, date) {
+    return `<div class="sf"><b>${esc(so.type)} ${so.duree} min</b>${so.heure ? ` · ${esc(so.heure)}` : ''}${so.commande ? ` <span class="muted">· ${esc(so.commande)}</span>` : ''}
+      <span class="sf-th">${selTherapeute(so, th)}<span class="th-ok" data-soin="${so.id}"></span></span>
+      <form method="post" action="/equipe/soins/annuler" class="sf-x" onsubmit="return confirm('Retirer ce soin ?')"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="journee"><button title="Retirer ce soin">Retirer</button></form></div>`;
+  }
+  const SCRIPT_TH_VIF = `<style>.sf{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 8px}.sf-th select,.sj select{width:auto;min-width:150px;margin:0;padding:6px 10px;font-size:14px}.th-ok{font-size:13px;color:#7FB3A0;margin-left:6px}.th-ok.err{color:#D9725F}
+    .sf-x{margin:0}.sf-x button{background:none;border:0;color:inherit;opacity:.6;text-decoration:underline;cursor:pointer;font-size:12px;padding:0}
+    .sj-g{margin:18px 0 6px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}.sj-g h4{margin:0;font-size:17px}.sj-g form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0}.sj-g form select{min-width:0}.sj-g form .btn{margin:0}
+    .sj table{width:100%;border-collapse:collapse;background:transparent}.sj td,.sj th{padding:8px 6px;border-top:1px solid rgba(142,132,124,.35);text-align:left;vertical-align:top;font-size:14px;background:transparent;color:inherit}.sj th{font-size:11px;letter-spacing:.12em;text-transform:uppercase;opacity:.7}
+    .sj tr.libre select.th-vif{border-color:#C57B4E}.sj-a{color:#C57B4E;font-weight:600}</style>
+    <script>(function(){document.querySelectorAll('select.th-vif').forEach(function(s){s.addEventListener('change',function(){var id=s.getAttribute('data-soin'),v=s.value,ok=document.querySelectorAll('.th-ok[data-soin="'+id+'"]');
+      ok.forEach(function(o){o.className='th-ok';o.textContent='…';});
+      fetch('/equipe/soins/assigner',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:'ajax=1&id='+encodeURIComponent(id)+'&therapeute='+encodeURIComponent(v)})
+        .then(function(r){if(!r.ok)throw new Error(r.status===403?'Votre accès ne permet pas ce changement.':'Pas enregistré, réessayez.');return r.json();})
+        .then(function(){document.querySelectorAll('select.th-vif[data-soin="'+id+'"]').forEach(function(x){x.value=v;x.setAttribute('data-avant',v);var tr=x.closest('tr');if(tr)tr.classList.toggle('libre',!v);});ok.forEach(function(o){o.textContent='✓ Enregistré';});})
+        .catch(function(e){s.value=s.getAttribute('data-avant');ok.forEach(function(o){o.className='th-ok err';o.textContent=e.message;});});});});})();</script>`;
+
+  function listeSoinsJour(date, o = {}) {
     const soins = S.duJour(db, date);
     const dispo = S.dispo(db, date);
     const th = S.therapeutes(db);
+    const retour = o.retour || 'journee';
+    const caches = `<input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="${retour}">${o.du ? `<input type="hidden" name="du" value="${o.du}"><input type="hidden" name="jours" value="${o.jours || 14}">` : ''}`;
+    const qui = dispo.length ? `<p class="muted">Thérapeutes à l’horaire : ${dispo.map((t) => `${esc(t.nom)} (${t.moment}) ${t.assignes}/${t.max_par_jour}`).join(' · ')}</p>` : '<p class="muted">Aucune thérapeute à l’horaire ce jour-là (Réglages › Thérapeutes).</p>';
+    if (!soins.length) return `${qui}<p class="muted">Aucun soin ce jour-là.</p>`;
+    const choix = dispo.length ? [...dispo, ...th.filter((t) => !dispo.some((x) => x.id === t.id))] : th;
+    const grps = [...new Set([...S.GROUPES, ...soins.map(S.groupe)])].filter((g) => soins.some((so) => S.groupe(so) === g));
+    return `${qui}<div class="sj">${grps.map((g) => {
+      const liste = soins.filter((so) => S.groupe(so) === g);
+      const libres = liste.filter((so) => !so.therapeute_id).length;
+      return `<div class="sj-g"><h4>${esc(g)} min · ${liste.length} soin${liste.length > 1 ? 's' : ''}${libres ? ` · <span class="sj-a">${libres} à assigner</span>` : ''}</h4>
+        ${libres && th.length ? `<form method="post" action="/equipe/soins/groupe">${caches}<input type="hidden" name="groupe" value="${esc(g)}">
+          Donner <select name="combien" aria-label="Combien">${libres > 1 ? `<option value="0">les ${libres}</option>` : ''}${Array.from({ length: libres }, (_, i) => i + 1).map((n) => `<option value="${n}">${n}</option>`).join('')}</select>
+          à <select name="therapeute" aria-label="Thérapeute" required><option value="">choisir…</option>${choix.map((t) => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select>
+          <button class="btn btn--sm">Donner</button></form>` : ''}</div>
+        <table><tr><th>Heure</th><th>Client</th><th>Thérapeute</th>${o.vente ? '<th>Vente</th>' : ''}<th></th></tr>
+        ${liste.map((so) => `<tr class="${so.therapeute_id ? '' : 'libre'}"><td>${esc(so.heure || '—')}</td>
+          <td>${so.reservation_id ? `<a href="${retour === 'journee' ? '' : `/equipe?date=${date}`}#soins-${so.reservation_id}">${esc(so.client)}</a>` : esc(so.client)}${so.commande ? `<br><span class="muted">${esc(so.commande)}</span>` : ''}${so.note ? `<br><span class="muted">${esc(so.note)}</span>` : ''}</td>
+          <td>${selTherapeute(so, th)}<span class="th-ok" data-soin="${so.id}"></span></td>
+          ${o.vente ? `<td>${champsVente(so)}</td>` : ''}
+          <td><form method="post" action="/equipe/soins/annuler" class="sf-x" onsubmit="return confirm('Annuler ce soin ?')"><input type="hidden" name="id" value="${so.id}">${caches}<button>Annuler</button></form></td></tr>`).join('')}</table>`;
+    }).join('')}</div>`;
+  }
+
+  function blocSoins(date) {
+    const th = S.therapeutes(db);
     const clients = [...new Set(L.journee(db, date).rows.map((r) => r.nom))];
-    return `<div class="card"><p class="lbl">Soins du jour · <a href="/equipe/soins?du=${date}">gérer</a></p>
-      ${soins.map((so) => `<span class="pill ${so.therapeute ? '' : 'pill--e'}">${esc(so.heure || '')} ${esc(so.type)} ${so.duree} min · ${esc(so.client)} · ${esc(so.therapeute || 'à assigner')}</span>`).join(' ') || '<span class="muted">Aucun soin.</span>'}
-      ${dispo.length ? `<p class="muted" style="margin-top:8px">Thérapeutes : ${dispo.map((t) => `${esc(t.nom)} (${t.moment}) ${t.assignes}/${t.max_par_jour}`).join(' · ')}</p>` : ''}
+    return `<h2 id="soins-du-jour">Soins du jour · qui fait quoi</h2>
+      <p class="muted">Choisissez la thérapeute dans le menu : c’est enregistré tout de suite, et la fiche du client, l’onglet <a href="/equipe/soins?du=${date}">Soins</a> et le bilan du mois changent aussi.</p>
+      <div class="card">${listeSoinsJour(date)}
       ${formAjoutSoin(date, 'journee', clients, th)}</div>`;
   }
 
-  function pageSoins(du, jours, msg) {
+  function champsVente(so) {
+    return `<div class="vente-l"><select name="vente_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.vente || ''}" aria-label="Comment il a été vendu"><option value="">Réservé d’avance / prépayé</option><option value="ajout" ${so.vente === 'ajout' ? 'selected' : ''}>Ajouté sur place</option><option value="echange" ${so.vente === 'echange' ? 'selected' : ''}>Échangé contre une station</option></select>
+          <select name="station_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.station_remplacee || ''}" aria-label="Station remplacée"><option value="">Station remplacée ?</option>${ST.ORDRE.map((k) => `<option value="${k}" ${so.station_remplacee === k ? 'selected' : ''}>${esc(ST.ST[k])}</option>`).join('')}</select>
+          <input name="supp_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.supplement != null ? so.supplement : ''}" value="${so.supplement != null ? so.supplement : ''}" inputmode="decimal" placeholder="Montant $" aria-label="Montant payé avant taxes" data-prix="${S.prixVente(so.type, so.duree, 'ajout')}" data-prixe="${S.prixVente(so.type, so.duree, 'echange')}"></div>`;
+  }
+
+  /** Bilan du mois par thérapeute (V7) */
+  function blocBilan(mois) {
+    const suivant = (m) => (Number(m.slice(5)) === 12 ? `${Number(m.slice(0, 4)) + 1}-01` : `${m.slice(0, 4)}-${String(Number(m.slice(5)) + 1).padStart(2, '0')}`);
+    const du = mois + '-01'; const au = L.addDays(suivant(mois) + '-01', -1);
+    const b = S.bilan(db, du, au, L.today());
+    const avant = L.addDays(du, -1).slice(0, 7); const apres = suivant(mois);
+    const nomM = (m) => new Date(m + '-15T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const heures = (min) => { const h = Math.floor(min / 60), m = min % 60; return h + ' h' + (m ? ' ' + String(m).padStart(2, '0') : ''); };
+    return `<h2 id="bilan" style="margin-top:36px">Bilan par thérapeute · ${esc(nomM(mois))}</h2>
+      <div class="cal-nav"><a class="btn btn--line btn--sm" href="/equipe/soins?mois=${avant}#bilan">← ${esc(nomM(avant))}</a><a class="btn btn--line btn--sm" href="/equipe/soins#bilan">Ce mois-ci</a><a class="btn btn--line btn--sm" href="/equipe/soins?mois=${apres}#bilan">${esc(nomM(apres))} →</a></div>
+      ${b.lignes.length ? `<div class="card"><table><tr><th>Thérapeute</th><th>Soins</th><th>Détail</th><th>Temps de soin</th></tr>
+        ${b.lignes.map((l) => `<tr${l.cle === 'aucune' ? ' style="color:#A4532F"' : ''}><td><b>${esc(l.nom)}</b></td><td><b>${l.total}</b>${l.aVenir ? `<br><span class="muted">dont ${l.aVenir} à venir</span>` : ''}${l.absents ? `<br><span class="muted">+ ${l.absents} client${l.absents > 1 ? 's' : ''} absent${l.absents > 1 ? 's' : ''} (soin non fait)</span>` : ''}</td>
+          <td>${Object.entries(l.groupes).map(([g, n]) => `${esc(g)} min × ${n}`).join('<br>') || '—'}
+            <details><summary class="muted" style="cursor:pointer">Voir chaque soin</summary>${l.soins.map((so) => `<div><a href="/equipe?date=${so.date}">${esc(so.date)}</a> · ${esc(S.groupe(so))} min · ${esc(so.client)}${so.statut === 'absent' ? ' · absent' : ''}</div>`).join('')}</details></td>
+          <td>${heures(l.minutes)}</td></tr>`).join('')}</table>
+        <p class="muted">${b.total} soin${b.total > 1 ? 's' : ''} ce mois-là. Seuls les soins donnés comptent : un soin dont la cliente a annulé ou était absente n’y est pas, il attend sa nouvelle date.</p></div>` : '<p class="card">Aucun soin ce mois-là.</p>'}`;
+  }
+
+  function pageSoins(du, jours, msg, mois) {
     const th = S.therapeutes(db);
     const blocs = [];
     for (let i = 0; i < jours; i++) {
@@ -1633,35 +1738,38 @@ ${selPlage('')}
       if (!soins.length && !dispo.length && !ouvert) continue;
       const clientsJour = [...new Set(L.journee(db, d).rows.map((r) => r.nom))];
       const cap = dispo.reduce((a, t) => a + t.max_par_jour, 0);
-      const rows = soins.map((so) => `<tr><td>${esc(so.heure || '')}</td><td><b>${esc(so.type)}</b> ${so.duree} min
-          <div class="vente-l"><select name="vente_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.vente || ''}" aria-label="Comment il a été vendu"><option value="">Réservé d’avance / prépayé</option><option value="ajout" ${so.vente === 'ajout' ? 'selected' : ''}>Ajouté sur place</option><option value="echange" ${so.vente === 'echange' ? 'selected' : ''}>Échangé contre une station</option></select>
-          <select name="station_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.station_remplacee || ''}" aria-label="Station remplacée"><option value="">Station remplacée ?</option>${ST.ORDRE.map((k) => `<option value="${k}" ${so.station_remplacee === k ? 'selected' : ''}>${esc(ST.ST[k])}</option>`).join('')}</select>
-          <input name="supp_${so.id}" form="assigner-tout" class="th-sel" data-avant="${so.supplement != null ? so.supplement : ''}" value="${so.supplement != null ? so.supplement : ''}" inputmode="decimal" placeholder="Montant $" aria-label="Montant payé avant taxes" data-prix="${S.prixVente(so.type, so.duree, 'ajout')}" data-prixe="${S.prixVente(so.type, so.duree, 'echange')}"></div></td><td>${esc(so.client)}${so.commande ? `<br><span class="muted">${esc(so.commande)}</span>` : ''}${so.note ? `<br><span class="muted">${esc(so.note)}</span>` : ''}</td>
-        <td><select name="th_${so.id}" form="assigner-tout" data-avant="${so.therapeute_id || ''}" class="th-sel"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}" ${t.id === so.therapeute_id ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select></td>
-        <td><form method="post" action="/equipe/soins/annuler" onsubmit="return confirm('Annuler ce soin ?')"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}"><button class="btn btn--line btn--sm">Annuler</button></form></td></tr>`).join('');
-      blocs.push(`<div class="card"><h3>${esc(L.longDate(d))}</h3>
-        <p class="muted">${soins.length} soin${soins.length > 1 ? 's' : ''}${cap ? ` sur ${cap} possibles` : ''} · ${dispo.length ? dispo.map((t) => `${esc(t.nom)} (${t.moment}) ${t.assignes}/${t.max_par_jour}`).join(' · ') : 'aucune thérapeute à l’horaire'}</p>
+      const libres = soins.filter((x) => !x.therapeute_id).length;
+      blocs.push(`<div class="card"><h3><a href="/equipe?date=${d}">${esc(L.longDate(d))}</a></h3>
+        <p class="muted">${soins.length} soin${soins.length > 1 ? 's' : ''}${cap ? ` sur ${cap} possibles` : ''}${libres ? ` · <b style="color:#A4532F">${libres} à assigner</b>` : ''}</p>
         ${soins.length > cap && cap ? '<p class="err">Plus de soins que de places chez les thérapeutes.</p>' : ''}
-        ${rows ? `<table><tr><th>Heure</th><th>Soin</th><th>Client</th><th>Thérapeute</th><th></th></tr>${rows}</table>` : `<p class="muted">Aucun soin${clientsJour.length ? ` · ${clientsJour.length} client${clientsJour.length > 1 ? 's' : ''} en parcours` : ''}.</p>`}
+        ${listeSoinsJour(d, { retour: 'soins', du, jours, vente: true })}
         ${formAjoutSoin(d, 'soins', clientsJour, th, `<input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}">`)}</div>`);
     }
+    const attente = S.enAttente(db);
     return page('Soins', `${CSS_CAL}<p class="lbl">Soins de bio-optimisation</p><h1>Soins</h1>${msg ? `<p class="ok">${esc(msg)}</p>` : ''}
-      ${grilleSoins(du)}
-      <h2 style="margin-top:36px">Les soins, jour par jour</h2>
+      <p class="muted">Une seule liste de soins : ce que vous changez ici change aussi dans la fiche du client (Journée) et dans le bilan.</p>
+      <p><a class="btn btn--line btn--sm" href="#bilan">Bilan par thérapeute</a> <a class="btn btn--line btn--sm" href="#occupation">Occupation sur 30 jours</a></p>
+      <h2 style="margin-top:24px">Les soins, jour par jour</h2>
       <form method="get" action="/equipe/soins" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
         <div><label style="margin-top:0">À partir du</label><input type="date" name="du" value="${du}"></div>
-        <div><label style="margin-top:0">Période</label><select name="jours">${[[7, '1 semaine'], [14, '2 semaines'], [31, '1 mois'], [62, '2 mois'], [92, '3 mois']].map(([n, t]) => `<option value="${n}" ${n === jours ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div><label style="margin-top:0">Période</label><select name="jours">${[[1, '1 jour'], [7, '1 semaine'], [14, '2 semaines'], [31, '1 mois'], [62, '2 mois'], [92, '3 mois']].map(([n, t]) => `<option value="${n}" ${n === jours ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
         <button class="btn btn--line" style="margin:0">Afficher</button>
         <a class="btn btn--line btn--sm" style="margin:0" href="/equipe/soins?du=${L.today().slice(0, 8)}01&jours=31">Ce mois-ci, depuis le 1er</a></form>
       ${th.length ? '' : '<p class="err">Aucune thérapeute. Ajoutez-les dans Réglages → Thérapeutes, avec leurs jours et leur maximum de soins par jour.</p>'}
       ${blocs.join('') || '<p class="card">Aucun soin sur cette période.</p>'}
       ${blocs.length ? `<form id="assigner-tout" method="post" action="/equipe/soins/assigner-tout" class="sauver-barre"><input type="hidden" name="du" value="${du}"><input type="hidden" name="jours" value="${jours}">
-        <span id="th-modifs" class="muted">Thérapeutes et ventes sur place : changez, puis enregistrez une fois.</span><button class="btn">Enregistrer les changements</button></form>
-        <style>.sauver-barre{position:sticky;bottom:0;z-index:5;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fff;border:1px solid #D9CDBB;border-top:3px solid #C57B4E;border-radius:12px 12px 0 0;padding:12px 16px;margin-top:16px;box-shadow:0 -6px 18px rgba(26,23,20,.08)}.sauver-barre.change{border-top-color:#1A1714}.th-sel.change{border-color:#C57B4E;box-shadow:0 0 0 2px #C57B4E33}.vente-l{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.vente-l select,.vente-l input{width:auto;min-width:0;margin:0;font-size:13px;padding:6px 8px}.vente-l input{width:100px}</style>
-        <script>(function(){var f=document.getElementById('assigner-tout'),m=document.getElementById('th-modifs');function maj(){var n=0;document.querySelectorAll('.th-sel').forEach(function(x){var c=x.value!==x.getAttribute('data-avant');x.classList.toggle('change',c);if(c)n++;});f.classList.toggle('change',n>0);m.textContent=n?n+' changement'+(n>1?'s':'')+' à enregistrer':'Thérapeutes et ventes sur place : changez, puis enregistrez une fois.';}
+        <span id="th-modifs" class="muted">Les thérapeutes s’enregistrent tout de suite. Ventes sur place : changez, puis enregistrez une fois.</span><button class="btn">Enregistrer les ventes</button></form>
+        <style>.sauver-barre{position:sticky;bottom:0;z-index:5;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fff;border:1px solid #D9CDBB;border-top:3px solid #C57B4E;border-radius:12px 12px 0 0;padding:12px 16px;margin-top:16px;box-shadow:0 -6px 18px rgba(26,23,20,.08)}.sauver-barre.change{border-top-color:#1A1714}.th-sel.change{border-color:#C57B4E;box-shadow:0 0 0 2px #C57B4E33}.vente-l{display:flex;gap:6px;flex-wrap:wrap}.vente-l select,.vente-l input{width:auto;min-width:0;margin:0;font-size:13px;padding:6px 8px}.vente-l input{width:100px}</style>
+        <script>(function(){var f=document.getElementById('assigner-tout'),m=document.getElementById('th-modifs'),base=m.textContent;function maj(){var n=0;document.querySelectorAll('.th-sel').forEach(function(x){var c=x.value!==x.getAttribute('data-avant');x.classList.toggle('change',c);if(c)n++;});f.classList.toggle('change',n>0);m.textContent=n?n+' changement'+(n>1?'s':'')+' de vente à enregistrer':base;}
         document.querySelectorAll('.th-sel').forEach(function(x){x.addEventListener('change',maj);x.addEventListener('input',maj);});
         document.querySelectorAll('.vente-l').forEach(function(l){var v=l.querySelector('select[name^=vente_]'),st=l.querySelector('select[name^=station_]'),m=l.querySelector('input');function aff(){st.style.display=v.value==='echange'?'':'none';m.style.display=v.value?'':'none';}
           v.addEventListener('change',function(){if(v.value&&!m.value)m.value=v.value==='echange'?m.dataset.prixe:m.dataset.prix;if(v.value==='ajout'&&m.value===m.dataset.prixe)m.value=m.dataset.prix;if(v.value==='echange'&&m.value===m.dataset.prix)m.value=m.dataset.prixe;aff();maj();});aff();});window.addEventListener('beforeunload',function(e){if(f.classList.contains('change')&&!f._envoi){e.preventDefault();e.returnValue='';}});f.addEventListener('submit',function(){f._envoi=1;});})();</script>` : ''}
+      ${blocBilan(mois || L.today().slice(0, 7))}
+      ${attente.length ? `<h2 style="margin-top:36px">Soins en attente d’une nouvelle date</h2>
+        <p class="muted">La réservation a été marquée Annulé ou Absent : le soin n’a pas été donné, il ne compte pas pour la thérapeute. Il reste sur la commande et revient seul quand la personne reprend une date (en ligne, ou par l’équipe avec le même numéro de commande).</p>
+        <div class="card">${attente.map((so) => `<div>${esc(S.groupe(so))} min · ${esc(so.client)}${so.commande ? ' · ' + esc(so.commande) : ''} <span class="muted">· prévu le ${esc(so.date)}</span></div>`).join('')}</div>` : ''}
+      <div id="occupation"></div>
+      ${grilleSoins(du)}
       <h2 style="margin-top:36px">Ajouter un soin</h2>
       <form method="post" action="/equipe/soins/ajouter" class="card"><input type="hidden" name="du" value="${du}"><div class="row2">
         <div><label>Date</label><input type="date" name="date" value="${du}" required></div>
@@ -1672,7 +1780,7 @@ ${selPlage('')}
         <div><label>Thérapeute</label><select name="therapeute"><option value="">À assigner</option>${th.map((t) => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
         <div><label>Numéro de commande</label><input name="commande"></div>
         <div><label>Note</label><input name="note"></div></div>
-        <button class="btn">Ajouter</button></form>`, { equipe: true });
+        <button class="btn">Ajouter</button></form>${SCRIPT_TH_VIF}`, { equipe: true });
   }
 
   // Repas servis ce jour-là, regroupés
@@ -2165,7 +2273,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       ${d.aVenir.length || d.passees.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Parcours</th><th>Personnes</th><th>Statut</th></tr></thead><tbody>
         ${[...d.aVenir, ...d.passees].map((v) => `<tr><td><a href="/equipe?date=${v.date}">${esc(v.date)}</a></td><td>${esc(v.produit_nom || v.produit)}${v.etat ? `<br><span class="muted">${esc(v.etat)}</span>` : ''}</td><td>${v.personnes || 1}</td><td>${v.statut === 'confirmee' ? (v.date >= L.today() ? 'À venir' : 'Venue') : v.statut === 'absent' ? 'Absence' : 'Annulée'}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucune visite.</p>'}
-      ${d.soins.length ? `<h2>Soins de bio-optimisation</h2><div class="card">${d.soins.map((s) => `<p>${esc(s.date)} · ${esc(s.type)} ${s.duree} min</p>`).join('')}</div>` : ''}`, { equipe: true });
+      ${d.soins.length ? `<h2>Soins de bio-optimisation</h2><div class="card">${d.soins.map((s) => `<p><a href="/equipe?date=${esc(s.date)}">${esc(s.date)}</a> · ${esc(s.type)} ${s.duree} min${s.therapeute ? ' · ' + esc(s.therapeute) : ''}${s.statut === 'attente' ? ' · en attente d’une nouvelle date' : s.statut === 'absent' ? ' · absente' : ''}</p>`).join('')}</div>` : ''}`, { equipe: true });
   }
   // ---------- V6.6 : envoyer un courriel à une cliente, depuis sa fiche ----------
   const MODELES_MANUELS = { apres_achat: 'Après l’achat · Comment réserver', libre: 'Message libre' };
@@ -2496,7 +2604,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         const items = choix.flatMap((m) => Array.from({ length: np }, (_, k) => ({ moment: m, choix: f[`repas_${m}_${k}`] }))).concat(ex.repas);
         if (rp.inclus.includes('dejeuner') || ex.nuit) items.push({ moment: 'dejeuner', choix: (menu.dejeuner || ['Petit-déjeuner'])[0], quantite: np });
         R.remplacer(db, r.id, items);
-        for (const so of x.soins) S.ajouter(db, { reservation_id: r.id, date: f.date, type: so.type, duree: so.duree, client: cmd.nom, commande: cmd.name, ligne_id: x.l.id });
+        if (!S.reprendreEnAttente(db, r.id, { ligne_id: x.l.id })) for (const so of x.soins) S.ajouter(db, { reservation_id: r.id, date: f.date, type: so.type, duree: so.duree, client: cmd.nom, commande: cmd.name, ligne_id: x.l.id });
         for (const so of ex.soins) S.ajouter(db, { reservation_id: r.id, date: f.date, type: so.type, duree: so.duree, client: cmd.nom, commande: cmd.name, ligne_id: x.l.id, note: `Ajouté en ligne · à régler sur place (${argent(so.prix)})` });
         A.nouvelleReservation(db, r.id);
         A.confirmationClient(db, r.id).catch(() => {});
@@ -2561,7 +2669,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (!v) return redirect(res, '/mon-espace');
         if (!reportable(v)) return redirect(res, '/mon-espace?ok=' + encodeURIComponent(`Votre visite est dans moins de 72 heures : appelez-nous au ${PHONE} pour la reporter.`));
         L.annuler(db, v.id, 'report', 'La cliente (Mon espace)');
-        db.prepare("UPDATE soins SET statut = 'annule' WHERE reservation_id = ? AND statut = 'confirme'").run(v.id);
+        S.suivreReservation(db, v.id); // V7 : le soin attend la nouvelle date
         return redirect(res, '/mon-espace?ok=' + encodeURIComponent(`Votre visite du ${L.longDate(v.date)} est libérée. Choisissez votre nouvelle date avec le bouton de votre forfait.`));
       }
       // Ambassadeurs (public)
@@ -2986,7 +3094,8 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           if (!r.ok) return send(res, 409, pageJournee(f.date, null, r.raison + ' Cochez « Réserver même si… » pour passer outre.'));
           R.remplacer(db, r.id, R.depuisFormulaire(f));
           AC.lier(db);
-          let msgC = '';
+          const repris = (f.commande || '').trim() ? S.reprendreEnAttente(db, r.id, { commande: f.commande.trim().toUpperCase() }) : 0;
+          let msgC = repris ? ` ${repris} soin${repris > 1 ? 's' : ''} en attente sur cette commande ${repris > 1 ? 'sont revenus' : 'est revenu'} avec la nouvelle date.` : '';
           if (f.envoyer) { const c = await A.confirmationClient(db, r.id); msgC = c.ok ? ' Confirmation envoyée au client.' : ' Confirmation non envoyée : ' + c.raison; }
           return redirect(res, `/equipe?date=${f.date}&ok=${encodeURIComponent('Réservation ajoutée.' + msgC)}`);
         }
@@ -3015,13 +3124,13 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/annuler' && req.method === 'POST') {
           const f = await body(req);
           const motif = L.annuler(db, Number(f.id), f.motif, res._moi && res._moi.nom);
-          db.prepare(`UPDATE soins SET statut = 'annule' WHERE reservation_id = ?`).run(Number(f.id));
-          S.suivreReservation(db, Number(f.id));
+          S.suivreReservation(db, Number(f.id)); // V7 : soin en attente (Annulé) ou non fait (Absent), jamais perdu
           return redirect(res, `/equipe?date=${encodeURIComponent(f.date || L.today())}&ok=${encodeURIComponent(motif === 'absent' ? 'Absence notée.' : 'Réservation annulée.')}`);
         }
         if (p === '/equipe/retablir' && req.method === 'POST') {
           const f = await body(req);
           const r = L.retablir(db, Number(f.id), f.passer === '1');
+          if (r.ok) S.suivreReservation(db, Number(f.id)); // V7 : ses soins reviennent avec elle
           return redirect(res, `/equipe?date=${encodeURIComponent(f.date || L.today())}&${r.ok ? 'ok=' + encodeURIComponent('Réservation remise.') : 'ok=' + encodeURIComponent('Impossible de la remettre : ' + r.raison)}`);
         }
         if (p === '/equipe/annulations') return send(res, 200, pageAnnulations(url.searchParams.get('du'), url.searchParams.get('au')));
@@ -3061,15 +3170,16 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/soins') {
           const du = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('du') || '') ? url.searchParams.get('du') : L.today();
           const jours = Math.min(92, Math.max(1, Number(url.searchParams.get('jours')) || 14));
-          return send(res, 200, pageSoins(du, jours, url.searchParams.get('ok')));
+          const mois = /^\d{4}-(0[1-9]|1[0-2])$/.test(url.searchParams.get('mois') || '') ? url.searchParams.get('mois') : null;
+          return send(res, 200, pageSoins(du, jours, url.searchParams.get('ok'), mois));
         }
         if (p === '/equipe/soins/ajouter' && req.method === 'POST') {
           const f = await body(req);
           if (/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') && (f.client || '').trim() && S.TYPES.includes(f.type))
             S.ajouter(db, { date: f.date, heure: (f.heure || '').slice(0, 10), type: f.type, duree: f.duree, client: f.client.trim(), therapeute_id: Number(f.therapeute) || null, commande: (f.commande || '').toUpperCase(), note: f.note,
               vente: f.vente, supplement: String(f.supplement || '').replace(',', '.').replace(/[^\d.]/g, ''), station_remplacee: f.vente === 'echange' && ST.ST[f.station_remplacee] ? f.station_remplacee : null,
-              reservation_id: (db.prepare("SELECT id FROM reservations WHERE date = ? AND statut = 'confirmee' AND lower(nom) = lower(?) LIMIT 1").get(f.date, f.client.trim()) || {}).id || null });
-          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Soin ajouté. Pour un autre soin, cliquez de nouveau sur « + Ajouter un soin ».')}#ajout-soin`);
+              reservation_id: ((Number(f.reservation_id) && db.prepare("SELECT id FROM reservations WHERE id = ? AND date = ?").get(Number(f.reservation_id), f.date)) || db.prepare("SELECT id FROM reservations WHERE date = ? AND statut = 'confirmee' AND lower(nom) = lower(?) LIMIT 1").get(f.date, f.client.trim()) || {}).id || null });
+          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Soin ajouté' + (f.client ? ' pour ' + f.client.trim() : '') + '. Il est aussi dans l’onglet Soins.')}${Number(f.reservation_id) ? '#soins-' + Number(f.reservation_id) : '#soins-du-jour'}`);
           return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || f.date || '')}&jours=${Math.min(92, Math.max(1, Number(f.jours) || 14))}&ok=${encodeURIComponent('Soin ajouté.')}`);
         }
         if (p === '/equipe/soins/assigner-tout' && req.method === 'POST') {
@@ -3096,11 +3206,26 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&jours=${jr}&ok=${encodeURIComponent(n ? `Changements enregistrés (${n} changement${n > 1 ? 's' : ''}).` : 'Aucun changement.')}`);
         }
         if (p === '/equipe/soins/assigner' && req.method === 'POST') {
-          const f = await body(req); S.assigner(db, Number(f.id), Number(f.therapeute) || null);
+          const f = await body(req);
+          const tid = Number(f.therapeute) || null;
+          const okT = !tid || db.prepare('SELECT 1 FROM therapeutes WHERE id = ?').get(tid);
+          if (okT) S.assigner(db, Number(f.id), tid);
+          if (f.ajax) { res.writeHead(okT ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' }); return res.end(JSON.stringify({ ok: Boolean(okT) })); }
+          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Thérapeute assignée.')}#soins-du-jour`);
           return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&ok=${encodeURIComponent('Thérapeute assignée.')}`);
+        }
+        if (p === '/equipe/soins/groupe' && req.method === 'POST') {
+          const f = await body(req);
+          const tid = Number(f.therapeute) || null;
+          const t = tid && db.prepare('SELECT nom FROM therapeutes WHERE id = ?').get(tid);
+          const n = t && /^\d{4}-\d{2}-\d{2}$/.test(f.date || '') ? S.assignerGroupe(db, f.date, String(f.groupe || ''), tid, f.combien) : 0;
+          const msg = n ? `${n} soin${n > 1 ? 's' : ''} ${String(f.groupe || '')} min donné${n > 1 ? 's' : ''} à ${t.nom}.` : 'Aucun soin donné : choisissez une thérapeute.';
+          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent(msg)}#soins-du-jour`);
+          return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || f.date || '')}&jours=${Math.min(92, Math.max(1, Number(f.jours) || 14))}&ok=${encodeURIComponent(msg)}`);
         }
         if (p === '/equipe/soins/annuler' && req.method === 'POST') {
           const f = await body(req); S.annuler(db, Number(f.id));
+          if (f.retour === 'journee') return redirect(res, `/equipe?date=${encodeURIComponent(f.date || '')}&ok=${encodeURIComponent('Soin retiré.')}`);
           return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&jours=${Math.min(92, Math.max(1, Number(f.jours) || 14))}&ok=${encodeURIComponent('Soin annulé.')}`);
         }
         if (p === '/equipe/cuisine') {

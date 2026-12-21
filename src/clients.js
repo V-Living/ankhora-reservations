@@ -168,7 +168,7 @@ function dossier(db, k, AC) {
   const lignesIds = new Set(achats.map((a) => a.ligne_id).filter(Boolean));
   const visites = db.prepare(`SELECT r.*, p.nom produit_nom FROM reservations r LEFT JOIN produits p ON p.handle = r.produit ORDER BY r.date DESC, r.id DESC`).all()
     .filter((r) => correspond(k, r) || (r.ligne_id && lignesIds.has(String(r.ligne_id).split(':')[0])));
-  const soins = db.prepare(`SELECT * FROM soins WHERE statut = 'confirme' ORDER BY date DESC`).all()
+  const soins = db.prepare(`SELECT s.*, t.nom therapeute FROM soins s LEFT JOIN therapeutes t ON t.id = s.therapeute_id WHERE s.statut IN ('confirme', 'attente', 'absent') ORDER BY s.date DESC`).all()
     .filter((s) => (s.commande && achats.some((a) => a.numero === String(s.commande).toUpperCase())) || (s.reservation_id && visites.some((v) => v.id === s.reservation_id)));
   const ref = achats.find((a) => a.nom) || visites.find((v) => v.nom) || {};
   const auj = L.today();
