@@ -1,5 +1,6 @@
 // Tests : node test/run.js
 'use strict';
+const esc7 = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 // Les tests ne doivent JAMAIS parler aux vrais services : Render lance `npm test`
 // à chaque mise en ligne avec les vraies clés, et les réservations fictives
 // (AK1001 « Anne Test », AK1002 « Béa Ajouts ») partaient en vrais courriels.
@@ -60,7 +61,7 @@ assert.ok(!s.jours_ouverts.includes(4), 'fermé le jeudi');
 
 // Import sans doublons
 const imp = { produits: [{ handle: 'ancien-ae', nom: 'A&E (ALTA)', compte_place: 1, nuit: 0 }],
-  reservations: [{ cle: 'x1', date: '2026-12-22', produit: 'ancien-ae', nom: 'Ancienne' }, { cle: 'x2', date: '2026-12-22', produit: 'nuit-seule', nom: 'Nuit', espace: 'La Vibrante' }],
+  reservations: [{ cle: 'x1', date: '2020-12-22', produit: 'ancien-ae', nom: 'Ancienne' }, { cle: 'x2', date: '2020-12-22', produit: 'nuit-seule', nom: 'Nuit', espace: 'La Vibrante' }],
   jours: [{ date: '2026-12-03', note: 'fermer', bloque: 1 }, { date: '2026-12-03', note: 'marché', bloque: 0 }] };
 assert.deepStrictEqual(L.importer(db, imp), { ajoutees: 2, deja: 0, erreurs: [] });
 assert.deepStrictEqual(L.importer(db, imp).deja, 2);
@@ -702,7 +703,70 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
         assert.strictEqual(db2.prepare('SELECT therapeute_id FROM soins WHERE id = ?').get(so.id).therapeute_id, th1.id);
       }
       html = await (await fetch(`${base}/equipe/soins?jours=31`, { headers: { cookie } })).text();
-      assert.ok(!html.includes('onchange="this.form.submit()"') && html.includes('Enregistrer les changements'), 'plus de rechargement à chaque choix');
+      assert.ok(!html.includes('onchange="this.form.submit()"') && html.includes('Enregistrer les ventes') && html.includes('class="th-vif"'), 'thérapeute enregistrée sans recharger, ventes en un coup');
+    }
+    // V7 (Val, 21 déc. 2026) : soins dans la fiche client, liste du jour, « Donner à… », bilan, et le soin suit Annulé / Absent / Remettre
+    {
+      const S7 = require('../src/soins');
+      let j7 = L.addDays(L.today(), 40); while (!s.jours_ouverts.includes(L.weekday(j7))) j7 = L.addDays(j7, 1);
+      let j8 = L.addDays(j7, 1); while (!s.jours_ouverts.includes(L.weekday(j8))) j8 = L.addDays(j8, 1);
+      const thA = db2.prepare('SELECT id, nom FROM therapeutes WHERE actif = 1 ORDER BY id LIMIT 1').get();
+      const thB = db2.prepare('SELECT id, nom FROM therapeutes WHERE actif = 1 ORDER BY id LIMIT 1 OFFSET 1').get();
+      r = await post('/equipe/reserver', { date: j7, nom: 'Vera Septième', produit: 'ankhora-decouverte', etat: 'Calme & Régulation', plage: '10 h', commande: 'AK7007', personnes: '1', hors: '1' }, { cookie });
+      assert.strictEqual(r.status, 303, 'réservation V7');
+      const res7 = db2.prepare("SELECT id FROM reservations WHERE nom = 'Vera Septième'").get().id;
+      // Fiche client : bouton d'ajout pour la personne ; le soin se rattache à sa réservation
+      let h7 = await (await fetch(`${base}/equipe?date=${j7}`, { headers: { cookie } })).text();
+      assert.ok(h7.includes(`id="soins-${res7}"`) && h7.includes('+ Ajouter un soin pour Vera') && h7.includes('Soins du jour · qui fait quoi'), 'fiche client avec ses soins');
+      for (const [ty, du] of [['Neurosensoriel Régulation', '90'], ['Crânio-sensoriel', '45'], ['Crânio-sensoriel', '45']]) {
+        r = await post('/equipe/soins/ajouter', { date: j7, retour: 'journee', reservation_id: String(res7), client: 'Vera Septième', type: ty, duree: du, vente: 'ajout', commande: 'AK7007' }, { cookie });
+        assert.ok(r.status === 303 && r.headers.get('location').includes('#soins-' + res7), 'retour à la fiche');
+      }
+      const s7 = db2.prepare('SELECT * FROM soins WHERE reservation_id = ? ORDER BY id').all(res7);
+      assert.strictEqual(s7.length, 3, 'trois soins rattachés à la réservation');
+      h7 = await (await fetch(`${base}/equipe?date=${j7}`, { headers: { cookie } })).text();
+      assert.ok(h7.includes(`data-soin="${s7[0].id}"`) && h7.includes('Crânio 45 min · 2 soins') && h7.includes('2 à assigner'), 'liste du jour groupée');
+      // Menu thérapeute : enregistré tout de suite (sans recharger)
+      if (thA && thB) {
+        r = await post('/equipe/soins/assigner', { ajax: '1', id: String(s7[0].id), therapeute: String(thA.id) }, { cookie, Accept: 'application/json' });
+        assert.deepStrictEqual([r.status, (await r.json()).ok], [200, true], 'assignation instantanée');
+        assert.strictEqual(db2.prepare('SELECT therapeute_id FROM soins WHERE id = ?').get(s7[0].id).therapeute_id, thA.id);
+        r = await post('/equipe/soins/assigner', { ajax: '1', id: String(s7[0].id), therapeute: '999999' }, { cookie });
+        assert.strictEqual(r.status, 400, 'thérapeute inconnue refusée');
+        // Donner 1 des 2 crâniaux, puis les autres
+        r = await post('/equipe/soins/groupe', { date: j7, retour: 'journee', groupe: 'Crânio 45', combien: '1', therapeute: String(thB.id) }, { cookie });
+        assert.ok(decodeURIComponent(r.headers.get('location')).includes('1 soin Crânio 45 min donné à'), 'donner un soin');
+        assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND therapeute_id = ?').get(res7, thB.id).n, 1);
+        r = await post('/equipe/soins/groupe', { date: j7, retour: 'soins', du: j7, jours: '7', groupe: 'Crânio 45', combien: '0', therapeute: String(thA.id) }, { cookie });
+        assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND therapeute_id IS NULL').get(res7).n, 0, 'tous donnés');
+        // Le même changement se voit partout : onglet Soins et bilan du mois
+        const sp = await (await fetch(`${base}/equipe/soins?du=${j7}&jours=1&mois=${j7.slice(0, 7)}`, { headers: { cookie } })).text();
+        assert.ok(sp.includes('Bilan par thérapeute') && sp.includes(esc7(thA.nom)) && sp.includes('Crânio 45 min × 1'), 'bilan du mois');
+        const b7 = S7.bilan(db2, j7, j7, L.today());
+        assert.strictEqual(b7.lignes.find((l) => l.nom === thA.nom).total, 2, 'bilan : 2 soins pour la première');
+      }
+      // Annulé : les soins attendent sur la commande ; l'équipe reprend une date avec AK7007 : ils reviennent
+      r = await post('/equipe/annuler', { id: String(res7), date: j7, motif: 'annulee' }, { cookie });
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND statut = 'attente'").get(res7).n, 3, 'soins en attente');
+      h7 = await (await fetch(`${base}/equipe?date=${j7}`, { headers: { cookie } })).text();
+      assert.ok(h7.includes('gardé en attente'), 'annulée : le soin est montré en attente');
+      assert.ok((await (await fetch(`${base}/equipe/soins`, { headers: { cookie } })).text()).includes('Soins en attente d’une nouvelle date'));
+      r = await post('/equipe/reserver', { date: j8, nom: 'Vera Septième', produit: 'ankhora-decouverte', etat: 'Calme & Régulation', plage: '10 h', commande: 'ak7007', personnes: '1', hors: '1' }, { cookie });
+      assert.ok(decodeURIComponent(r.headers.get('location')).includes('3 soins en attente'), 'soins repris');
+      const res8 = db2.prepare("SELECT id FROM reservations WHERE nom = 'Vera Septième' AND date = ?").get(j8).id;
+      assert.deepStrictEqual({ ...db2.prepare("SELECT COUNT(*) n, MIN(date) d, MIN(statut) st FROM soins WHERE reservation_id = ?").get(res8) }, { n: 3, d: j8, st: 'confirme' }, 'soins à la nouvelle date');
+      if (thA) assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND therapeute_id IS NOT NULL').get(res8).n, 3, 'thérapeutes gardées');
+      // Absent : le soin n'a pas été donné ; il attend sur la commande et ne compte pas pour la thérapeute ; Remettre le ramène
+      r = await post('/equipe/annuler', { id: String(res8), date: j8, motif: 'absent' }, { cookie });
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND statut = 'attente'").get(res8).n, 3, 'absente : soins en attente');
+      const b8 = S7.bilan(db2, j8, j8, L.today());
+      assert.strictEqual(b8.total, 0, 'absences hors du total');
+      r = await post('/equipe/retablir', { id: String(res8), date: j8, passer: '1' }, { cookie });
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM soins WHERE reservation_id = ? AND statut = 'confirme'").get(res8).n, 3, 'Remettre ramène les soins');
+      // Un soin seul, ajouté au nom de la personne sans lien, suit aussi l'annulation
+      const lie = S7.ajouter(db2, { date: j8, type: 'Crânio-sensoriel', duree: 90, client: 'vera septieme' });
+      await post('/equipe/annuler', { id: String(res8), date: j8, motif: 'annulee' }, { cookie });
+      assert.deepStrictEqual({ ...db2.prepare("SELECT reservation_id, statut FROM soins WHERE id = ?").get(lie) }, { reservation_id: res8, statut: 'attente' }, 'soin au même nom rattaché');
     }
     // Le Sheet envoie Mensuel, Paie et Journal
     r = await fetch(base + '/api/rapport/feuille?cle=mauvaise', { method: 'POST', body: '{}' });
@@ -714,11 +778,41 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       jours: [{ date: L.today(), clients: 3, soins: 1, carbon: 200, ankhora: 900, ventes_nettes: 1234.5 }], historique: [{ mois: 202508, libelle: 'août 2025', ventes: 34, ventes_nettes: 9377.26 }, { mois: 202608, libelle: 'août 2026', ventes: 74, ventes_nettes: 12706.69 }], en_ligne: [{ mois: 202508, libelle: 'août 2025', montant: 1000, detail: 'Promo test' }, { mois: 202608, libelle: 'août 2026', montant: 2000, detail: 'Promo test' }] }) });
     assert.strictEqual((await r.json()).ok, true, 'rapport reçu');
     html = await (await fetch(`${base}/equipe/indicateurs`, { headers: { cookie } })).text();
-    assert.ok(html.includes('class="ak"') && html.includes('Nuage C60') && html.includes('Rentabilité et paie') && html.includes('Qui a gagné quoi') && html.includes('34 %') && html.includes('Occupation moyenne') && html.includes('Produits Carbon Living') && !html.includes('août 2025') && html.includes('août 2026') && html.includes('En ligne (promos)') && html.includes('La progression'), 'tableau de bord admin');
+    assert.ok(html.includes('class="ak"') && html.includes('Nuage C60') && html.includes('Rentabilité et paie') && html.includes('Qui a gagné quoi') && html.includes('34 %') && html.includes('Occupation moyenne') && html.includes('Produits Carbon Living') && !html.includes('août 2025') && html.includes('août 2026') && html.includes('<th>En ligne</th>') && html.includes('La progression'), 'tableau de bord admin');
+    // V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») : un style d'impression pour toutes les pages de l'équipe
+    {
+      const PR = require('../src/views').CSS_IMPRESSION;
+      assert.ok(PR.includes('@media print') && PR.includes('@page{size:letter'), 'impression : format lettre');
+      assert.ok(/header\.top[^{]*\.btn[^{]*\{display:none!important\}/.test(PR), 'impression : sans le menu ni les boutons');
+      assert.ok(PR.includes('--linen:#1A1714') && PR.includes('background:#fff!important'), 'impression : fond blanc, texte foncé');
+      assert.ok(PR.includes('.ak .tw') && PR.includes('overflow:visible!important') && PR.includes('min-width:0!important') && PR.includes('position:static!important'), 'impression : tableaux en entier, sans défilement ni colonne collante');
+      assert.ok(PR.includes('break-inside:avoid') && PR.includes('display:table-header-group'), 'impression : une ligne ou un graphique jamais coupé');
+      assert.ok(PR.includes('.ak header .logo{filter:invert(1)'), 'impression : logo noir sur fond clair');
+      assert.ok(html.includes(PR) && (html.match(/onclick="window\.print\(\)"/g) || []).length === 1, 'Indicateurs : le style d’impression et un seul bouton PDF');
+      const rp = await (await fetch(`${base}/equipe/rapport?plage=courant`, { headers: { cookie } })).text();
+      assert.ok(rp.includes(PR) && (rp.match(/onclick="window\.print\(\)"/g) || []).length === 1 && !rp.includes('@media print{header.top'), 'Rapport : le même style d’impression, sans doublon');
+      const jr = await (await fetch(`${base}/equipe`, { headers: { cookie } })).text();
+      assert.ok(jr.includes(PR), 'toutes les pages de l’équipe ont le style d’impression');
+    }
     html = await (await fetch(`${base}/equipe/indicateurs?du=${L.addDays(hier, -14)}&au=${hier}`, { headers: { cookie } })).text();
     assert.ok(html.includes('Nuage C60') && html.includes('Stations par client'), 'période au choix');
     html = await (await fetch(`${base}/equipe/indicateurs?mois=${hier.slice(0, 7)}`, { headers: { cookie: ckMel } })).text();
     assert.ok(html.includes('Les technologies') && !html.includes('Qui a gagné quoi') && !html.includes('nova-pop'), 'soutien : sans la paie ni la fenêtre');
+
+    // V7.2 (Val, 21 déc. 2026) : les commandes en ligne d'ankhora.care se voient dans Ventes, sans la caisse (déjà dans le Sheet)
+    {
+      const lg = JSON.stringify([{ titre: 'Parcours Immersion', variante: 'Recharge & Vitalité / La Connectée', quantite: 1, montant: 1089, categorie: 'Parcours' }]);
+      db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, sous_total, total, lignes) VALUES ('AK7001', ?, ?, 'en ligne', 1089, 1252.08, ?)").run(L.today() + 'T12:00:00Z', L.today(), lg);
+      db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, sous_total, total, lignes) VALUES ('AK7002', ?, ?, 'caisse', 50, 50, '[]')").run(L.today() + 'T12:00:00Z', L.today());
+      for (const ck of [cookie, ckMel]) {
+        const h = await (await fetch(`${base}/equipe/indicateurs?mois=${L.today().slice(0, 7)}`, { headers: { cookie: ck } })).text();
+        const i = h.indexOf('Ventes en ligne · ankhora.care'); const bloc = i < 0 ? '' : h.slice(i, h.indexOf('Shopify ankhora.care :', i));
+        assert.ok(bloc.includes('AK7001') && bloc.includes('Parcours Immersion · Recharge &amp; Vitalité / La Connectée') && bloc.includes('1\u00a0089\u00a0$') && !bloc.includes('AK7002'), 'Indicateurs : commandes en ligne ankhora.care visibles, sans la caisse');
+      }
+      const h = await (await fetch(`${base}/equipe/indicateurs?mois=${L.today().slice(0, 7)}`, { headers: { cookie } })).text();
+      assert.ok(h.includes('ankhora.care 1\u00a0089\u00a0$'), 'Indicateurs : la carte Ventes en ligne compte ankhora.care');
+      db2.prepare("DELETE FROM ventes WHERE numero IN ('AK7001', 'AK7002')").run();
+    }
 
     // V6.9 (Val, 18 déc. 2026) : rapport financier par période et PDF du mois
     {
@@ -922,7 +1016,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     const rb = L.reserver(db2, { date: dV, produit: 'ankhora-signature', nom: 'Ne Vient Pas', source: 'equipe', horsCapacite: true });
     const avant = L.occupation(db2, dV);
     html = await (await fetch(`${base}/equipe?date=${dV}`, { headers: { cookie } })).text();
-    assert.ok(html.includes('>Annulé</button>') && html.includes('>Absent</button>'), 'deux boutons sur chaque réservation');
+    assert.ok(html.includes('<summary class="jb">Annuler</summary>') && html.includes('Elle a prévenu ?') && !html.includes('>Absent</button>'), 'un seul bouton Annuler qui demande si elle a prévenu (V7, tableau lean)');
     await post('/equipe/annuler', { id: String(ra.id), date: dV, motif: 'annulee' }, { cookie });
     await post('/equipe/annuler', { id: String(rb.id), date: dV, motif: 'absent' }, { cookie });
     assert.strictEqual(L.occupation(db2, dV), avant - 2, 'les places se libèrent');
@@ -1162,6 +1256,20 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       assert.ok(!/customer\s*\{/.test(src), f + ' : pas de customer{…} dans les requêtes Shopify (read_customers manquant)');
     }
     const H = require('../src/shopify').handleDuTitre;
+    // V7.2 : un champ refusé par Shopify (données clients protégées) ne bloque plus la synchro ; une réponse sans commandes, oui
+    {
+      const vrai = global.fetch; const sh = require('../src/shopify');
+      let rep = { data: { orders: { nodes: [{ name: '#AK1001', email: null }] } }, errors: [{ message: 'Access denied for email field.' }] };
+      global.fetch = async (u) => ({ ok: true, json: async () => (String(u).includes('oauth') ? { access_token: 't', expires_in: 3600 } : rep), text: async () => '' });
+      try {
+        sh.ankhora.etat.avertissement = null;
+        const d = await sh.ankhora.gql('query{ orders(first:1){ nodes{ name email } } }');
+        assert.strictEqual(d.orders.nodes[0].name, '#AK1001', 'commandes gardées malgré un champ refusé');
+        assert.ok(/email/.test(sh.ankhora.etat.avertissement || ''), 'avertissement noté');
+        rep = { data: { orders: null }, errors: [{ message: 'Access denied for orders field.' }] };
+        await assert.rejects(() => sh.ankhora.gql('query{ orders(first:1){ nodes{ name } } }'), /orders/, 'sans commandes : erreur');
+      } finally { global.fetch = vrai; sh.ankhora.etat.avertissement = null; }
+    }
     assert.strictEqual(H('Parcours Immersion'), 'ankhora-immersion');
     assert.strictEqual(H('Parcours Exploration'), 'ankhora-exploration');
     assert.strictEqual(H('Parcours Découverte'), 'ankhora-decouverte');
