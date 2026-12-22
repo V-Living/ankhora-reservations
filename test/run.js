@@ -779,6 +779,87 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.strictEqual((await r.json()).ok, true, 'rapport reçu');
     html = await (await fetch(`${base}/equipe/indicateurs`, { headers: { cookie } })).text();
     assert.ok(html.includes('class="ak"') && html.includes('Nuage C60') && html.includes('Rentabilité et paie') && html.includes('Qui a gagné quoi') && html.includes('34 %') && html.includes('Occupation moyenne') && html.includes('Produits Carbon Living') && !html.includes('août 2025') && html.includes('août 2026') && html.includes('<th>En ligne</th>') && html.includes('La progression'), 'tableau de bord admin');
+    // V8 (Val, 22 déc. 2026) : les mois s'écrivent en lettres, même si le Sheet envoie le libellé comme un nombre de date (46266)
+    {
+      r = await fetch(base + '/api/rapport/feuille?cle=cle-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+        maj: 'test', mensuel: [{ mois: Number(mk), libelle: 46357, clients: 10, soins: 4, ventes_nettes: 5000, salaires_soins: 1500, commissions: 200, pourboires_verses: 50, total_paye: 1750 }],
+        paie: [], jours: [], historique: [{ mois: 202608, libelle: 46235, ventes: 74, ventes_nettes: 12706.69 }], en_ligne: [] }) });
+      const hi = await (await fetch(`${base}/equipe/indicateurs`, { headers: { cookie } })).text();
+      const nomMois = new Date(L.today().slice(0, 7) + '-15T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+      assert.ok(!hi.includes('46357') && !hi.includes('46235'), 'aucun numéro de date à la place du mois');
+      assert.ok(hi.includes(nomMois) && hi.includes('août 2026'), 'mois en lettres dans Mois par mois');
+      r = await fetch(base + '/api/rapport/feuille?cle=cle-test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+        maj: 'test', mensuel: [{ mois: Number(mk), libelle: 'ce mois', clients: 10, soins: 4, ventes_nettes: 5000, salaires_soins: 1500, commissions: 200, pourboires_verses: 50, total_paye: 1750 }],
+        paie: [{ mois: mk, personne: 'Mélanie', jours: 5, salaire: 2000, soins: 0, ajustement: 0, commission: 200, pourboires: 25, total: 2225 }],
+        jours: [{ date: L.today(), clients: 3, soins: 1, carbon: 200, ankhora: 900, ventes_nettes: 1234.5 }], historique: [{ mois: 202508, libelle: 'août 2025', ventes: 34, ventes_nettes: 9377.26 }, { mois: 202608, libelle: 'août 2026', ventes: 74, ventes_nettes: 12706.69 }], en_ligne: [{ mois: 202508, libelle: 'août 2025', montant: 1000, detail: 'Promo test' }, { mois: 202608, libelle: 'août 2026', montant: 2000, detail: 'Promo test' }] }) });
+    }
+    // V8 : Mois par mois avec les parts des ventes totales, sans « (Square) », et la paie sur les ventes totales
+    {
+      const hm = await (await fetch(`${base}/equipe/indicateurs`, { headers: { cookie } })).text();
+      const t = hm.slice(hm.indexOf('Mois par mois'));
+      assert.ok(t.includes('<th>Soins / clients</th>') && t.includes('<th>Repas, bistro, autres</th>') && t.includes('<th>Salaires, commissions et pourboires</th>') && t.includes('<th>Paie / ventes totales</th>'), 'nouvelles colonnes');
+      assert.ok(!hm.includes('(Square)'), 'plus de « (Square) »');
+      assert.ok(/<span class="cmp">\d+ %<\/span>/.test(t), 'parts en pourcentage sous les montants');
+    }
+    // V8 : dans le carré, le soin dit comment il a été vendu (acheté en plus ou échangé contre une station), enregistré tout de suite
+    {
+      const S8 = require('../src/soins');
+      const jv = L.addDays(L.today(), -1);
+      const ids = S8.ajouter(db2, { date: jv, type: 'Crânio-sensoriel', duree: 45, client: 'Vente Test' });
+      r = await post('/equipe/soins/vente', { ajax: '1', id: String(ids), vente: 'ajout' }, { cookie });
+      assert.strictEqual(r.status, 200);
+      let so8 = db2.prepare('SELECT vente, supplement FROM soins WHERE id = ?').get(ids);
+      assert.strictEqual(so8.vente, 'ajout'); assert.strictEqual(Number(so8.supplement), S8.prixVente('Crânio-sensoriel', 45, 'ajout'), 'prix de la carte');
+      await post('/equipe/soins/vente', { ajax: '1', id: String(ids), vente: 'echange' }, { cookie });
+      so8 = db2.prepare('SELECT vente, supplement FROM soins WHERE id = ?').get(ids);
+      assert.strictEqual(so8.vente, 'echange'); assert.strictEqual(Number(so8.supplement), S8.prixVente('Crânio-sensoriel', 45, 'echange'), 'prix de l’échange');
+      const hj = await (await fetch(`${base}/equipe?date=${jv}`, { headers: { cookie } })).text();
+      assert.ok(hj.includes('class="vente-vif"') && hj.includes('Échangé contre une station'), 'choix de vente dans le carré');
+      const hi8 = await (await fetch(`${base}/equipe/indicateurs?du=${jv}&au=${jv}`, { headers: { cookie } })).text();
+      assert.ok(/[1-9]\d* échangés? contre une station/.test(hi8), 'les Indicateurs comptent le soin échangé');
+      await post('/equipe/soins/vente', { ajax: '1', id: String(ids), vente: '' }, { cookie });
+      assert.strictEqual(db2.prepare('SELECT vente FROM soins WHERE id = ?').get(ids).vente, null, 'retour à prépayé');
+      db2.prepare("UPDATE soins SET statut = 'annule' WHERE id = ?").run(ids);
+    }
+    // V8 : la fiche de chaque cliente se modifie dans son carré (Journée) ; changer les repas n'est jamais bloqué par « complète » ou « passée »
+    {
+      const passe = L.addDays(L.today(), -2);
+      const rp = L.reserver(db2, { date: passe, produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Hier Repas', source: 'equipe', horsCapacite: true });
+      assert.ok(rp.ok);
+      const idp = db2.prepare("SELECT id FROM reservations WHERE nom = 'Hier Repas'").get().id;
+      let jh = await (await fetch(`${base}/equipe?date=${passe}`, { headers: { cookie } })).text();
+      assert.ok(jh.includes(`id="mod-${idp}"`) && jh.includes('Modifier la fiche de Hier') && jh.includes('Journée passée'), 'formulaire dans le carré, journée passée signalée');
+      r = await post('/equipe/modifier', { id: String(idp), date: passe, produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Hier Repas', personnes: '1', repas_diner_0: 'Poké saumon', repas_diner_0_q: '1' }, { cookie });
+      assert.strictEqual(r.status, 303, 'repas d’une journée passée corrigés sans cocher « même si »');
+      assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM repas WHERE reservation_id = ?').get(idp).n, 1);
+      assert.ok(/^le .+ par /.test(db2.prepare('SELECT corrige FROM reservations WHERE id = ?').get(idp).corrige || ''), 'correction notée sur la fiche');
+      jh = await (await fetch(`${base}/equipe?date=${passe}`, { headers: { cookie } })).text();
+      assert.ok(jh.includes('<dt>Corrigée</dt>'), 'la fiche montre la correction');
+      // Changer de date vers le passé reste vérifié
+      r = await post('/equipe/modifier', { id: String(idp), date: L.addDays(passe, -1), produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Hier Repas', personnes: '1' }, { cookie });
+      assert.strictEqual(r.status, 409, 'changer la date vers le passé demande encore « même si »');
+      // Plus de 7 jours : seule une administratrice (ici, l'accès Soutien ne voit pas le bouton)
+      const vieux = L.addDays(L.today(), -10);
+      L.reserver(db2, { date: vieux, produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Vieux Jour', source: 'equipe', horsCapacite: true });
+      const jv = await (await fetch(`${base}/equipe?date=${vieux}`, { headers: { cookie } })).text();
+      assert.ok(jv.includes('Modifier la fiche de Vieux'), 'administratrice : peut corriger après 7 jours');
+      const jvs = await (await fetch(`${base}/equipe?date=${vieux}`, { headers: { cookie: ckMel } })).text();
+      assert.ok(!jvs.includes('Modifier la fiche de Vieux') && jvs.includes('Journée fermée'), 'après 7 jours : fermé pour l’équipe');
+    }
+    // V8 : le plan du stationnement (hiver ou été selon la date) est dans chaque confirmation, en image
+    {
+      const C8 = require('../src/courriels');
+      for (const k of Object.keys(C8.DEFAUTS)) assert.strictEqual((C8.modele(db2, k).corps.match(/\{\{stationnement\}\}/g) || []).length, 1, 'stationnement une seule fois dans ' + k);
+      const hiv = L.reserver(db2, { date: '2027-01-14', produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Neige Test', source: 'equipe', horsCapacite: true });
+      const idh = db2.prepare("SELECT id FROM reservations WHERE nom = 'Neige Test'").get().id;
+      const ch = C8.composer(db2, idh);
+      assert.ok(ch.html.includes('/img/stationnement-hiver.jpg') && ch.html.includes('<img') && ch.html.includes('borne-fontaine'), 'plan d’hiver en janvier');
+      db2.prepare("UPDATE reservations SET date = '2027-07-15' WHERE id = ?").run(idh);
+      assert.ok(C8.composer(db2, idh).html.includes('/img/stationnement-ete.jpg'), 'plan d’été en juillet');
+      r = await fetch(base + '/img/stationnement-hiver.jpg');
+      assert.strictEqual(r.status, 200, 'image du plan servie');
+      db2.prepare('UPDATE reservations SET statut = ? WHERE id = ?').run('annulee', idh);
+    }
     // V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») : un style d'impression pour toutes les pages de l'équipe
     {
       const PR = require('../src/views').CSS_IMPRESSION;
@@ -806,8 +887,11 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       db2.prepare("INSERT INTO ventes (numero, cree_le, date, canal, sous_total, total, lignes) VALUES ('AK7002', ?, ?, 'caisse', 50, 50, '[]')").run(L.today() + 'T12:00:00Z', L.today());
       for (const ck of [cookie, ckMel]) {
         const h = await (await fetch(`${base}/equipe/indicateurs?mois=${L.today().slice(0, 7)}`, { headers: { cookie: ck } })).text();
-        const i = h.indexOf('Ventes en ligne · ankhora.care'); const bloc = i < 0 ? '' : h.slice(i, h.indexOf('Shopify ankhora.care :', i));
-        assert.ok(bloc.includes('AK7001') && bloc.includes('Parcours Immersion · Recharge &amp; Vitalité / La Connectée') && bloc.includes('1\u00a0089\u00a0$') && !bloc.includes('AK7002'), 'Indicateurs : commandes en ligne ankhora.care visibles, sans la caisse');
+        // V8 (Val, 22 déc. 2026) : en haut, seulement le total ; le détail des deux boutiques est en bas, fermé
+        const i = h.indexOf('<h3 class="serif">Ventes en ligne</h3>'); const bloc = i < 0 ? '' : h.slice(i, h.indexOf('</div></div>', i));
+        assert.ok(bloc.includes('ankhora.care 1\u00a0089\u00a0$') && !bloc.includes('AK7001') && !bloc.includes('AK7002'), 'Indicateurs : total des ventes en ligne en haut, sans le détail');
+        const j = h.indexOf('Détail des ventes Shopify de la période'); const bas = j < 0 ? '' : h.slice(j);
+        assert.ok(bas.includes('AK7001') && bas.includes('Parcours Immersion') && bas.includes('Carbon Living'), 'Indicateurs : détail ankhora.care et Carbon Living en bas');
       }
       const h = await (await fetch(`${base}/equipe/indicateurs?mois=${L.today().slice(0, 7)}`, { headers: { cookie } })).text();
       assert.ok(h.includes('ankhora.care 1\u00a0089\u00a0$'), 'Indicateurs : la carte Ventes en ligne compte ankhora.care');
