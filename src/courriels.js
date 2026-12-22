@@ -10,7 +10,33 @@ const VARIABLES = {
   prenom: 'Prénom du client', nom: 'Nom complet', commande: 'Numéro de commande (AK…)', date: 'Date de la visite',
   date_depart: 'Lendemain (départ du soin nocturne)', heure: 'Heure d’arrivée ou bloc', parcours: 'Parcours', etat: 'État choisi',
   espace: 'Espace du soin nocturne', personnes: 'Nombre de personnes', repas: 'Repas choisis', soins: 'Soins de bio-optimisation', gps: 'Lien Google Maps',
+  stationnement: 'Où se stationner, avec le plan (hiver ou été selon la date de la visite)',
 };
+
+// V8 (Val, 22 déc. 2026) : le plan du stationnement va dans chaque confirmation, en image dans le courriel (pas en pièce jointe).
+// Plan d'hiver du 1er novembre au 30 avril, plan d'été du 1er mai au 31 octobre, selon la date de la visite.
+const BASE = () => process.env.BASE_URL || 'https://reservations.ankhora.care';
+const STATIONNEMENT = {
+  hiver: `Quatre endroits, tous indiqués sur le plan :
+- **A :** devant Ankhora (4 places, en perpendiculaire)
+- **B :** le long du chemin à l’arrière de la maison (4 places). Laisse assez de place pour que les autos passent à côté de la tienne.
+- **C :** au bord de la route, entre la borne-fontaine et le gros arbre (4 places, 1 minute de marche)
+- **D :** au Parc de loisirs (4 minutes de marche)`,
+  ete: `Quatre endroits, tous indiqués sur le plan :
+- **A :** devant Ankhora (4 places, en perpendiculaire) et 2 places sur le côté de la bâtisse
+- **B :** au bord de la route, entre le panneau d’arrêt et le gros arbre (8 places, 30 secondes de marche)
+- **C :** le long du chemin à l’arrière de la maison (6 places). Laisse assez de place pour que les autos passent à côté de la tienne.
+- **D :** au Parc de loisirs (4 minutes de marche)`,
+};
+const saison = (iso) => { const m = Number(String(iso || '').slice(5, 7)); return m >= 5 && m <= 10 ? 'ete' : 'hiver'; };
+function stationnementPour(iso) {
+  const k = saison(iso);
+  return `${STATIONNEMENT[k]}
+
+[image: Plan du stationnement ${k === 'ete' ? 'd’été' : 'd’hiver'}](${BASE()}/img/stationnement-${k}.jpg)`;
+}
+const BLOC_STATIONNEMENT = `## Où te stationner
+{{stationnement}}`;
 
 const APPORTER = `## À apporter
 - Deux grandes serviettes
@@ -26,7 +52,9 @@ const ARRIVEE = `## Pour venir
 
 [bouton: Ouvrir l’itinéraire dans Google Maps]({{gps}})
 
-**Téléphone :** 450 324-0369 · **Courriel :** hello@ankhora.care`;
+**Téléphone :** 450 324-0369 · **Courriel :** hello@ankhora.care
+
+${BLOC_STATIONNEMENT}`;
 const FIN = `## Au plaisir de t’accueillir
 Nous avons très hâte de te recevoir. Merci de te choisir.
 
@@ -206,6 +234,18 @@ function init(db) {
   for (const [k, d] of Object.entries(DEFAUTS)) ins.run(k, d.nom, d.sujet, d.corps);
   const insS = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps, actif) VALUES (?, ?, ?, ?, 1)');
   for (const [k, d] of Object.entries(SPECIAUX)) insS.run(k, d.nom, d.sujet, d.corps);
+  // V8 : ajoute une seule fois « Où te stationner » aux confirmations déjà enregistrées (le reste du texte de Val ne bouge pas)
+  const fait = db.prepare("SELECT 1 FROM reglages WHERE cle = 'courriels_stationnement_v8'").get();
+  if (!fait) {
+    for (const k of Object.keys(DEFAUTS)) {
+      const m = modele(db, k);
+      if (!m || /\{\{\s*stationnement\s*\}\}/.test(m.corps)) continue;
+      const i = ['## Changer ta date', '## Au plaisir'].map((t) => m.corps.indexOf(t)).find((x) => x >= 0);
+      const corps = i != null && i >= 0 ? m.corps.slice(0, i) + BLOC_STATIONNEMENT + '\n\n' + m.corps.slice(i) : m.corps + '\n\n' + BLOC_STATIONNEMENT;
+      db.prepare('UPDATE courriels SET corps = ? WHERE cle = ?').run(corps, k);
+    }
+    db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_stationnement_v8', '1')").run();
+  }
 }
 function liste(db) { const o = [...Object.keys(DEFAUTS), ...Object.keys(SPECIAUX)]; return db.prepare('SELECT * FROM courriels').all().sort((a, b) => o.indexOf(a.cle) - o.indexOf(b.cle)); }
 function modele(db, cle) { return db.prepare('SELECT * FROM courriels WHERE cle = ?').get(cle); }
@@ -239,6 +279,7 @@ function valeurs(db, id) {
       prenom: String(r.nom).split(' ')[0], nom: r.nom, commande: r.commande || '—', date: L.longDate(r.date), date_depart: L.longDate(L.addDays(r.date, 1)),
       heure: r.plage || '9 h', parcours: r.produit_nom, etat: r.etat || 'à choisir avec l’équipe', espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
       repas: repas.length ? repas.map((x) => '- ' + x).join('\n') : 'Aucun repas choisi pour l’instant.', soins: soins.join(', ') || 'Aucun', gps: GPS,
+      stationnement: stationnementPour(r.date),
     },
   };
 }
@@ -249,6 +290,7 @@ function remplir(texte, v) { return String(texte).replace(/\{\{\s*(\w+)\s*\}\}/g
 /** Texte simple → HTML aux couleurs d'Ankhora. ## titre, - puce, **gras**, [texte](lien), [bouton: texte](lien). */
 function enHtml(corps) {
   const ligne = (t) => esc(t)
+    .replace(/\[image:\s*([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, a, u) => `<img src="${u}" alt="${a}" width="536" style="display:block;width:100%;max-width:536px;height:auto;border:0;border-radius:10px;margin:6px 0">`)
     .replace(/\[bouton:\s*([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, a, u) => `<a href="${u}" style="display:inline-block;background:#1A1714;color:#F6F1EA;text-decoration:none;border-radius:999px;padding:13px 26px;font-size:13px;letter-spacing:.12em;text-transform:uppercase">${a}</a>`)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" style="color:#C57B4E">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
@@ -293,6 +335,7 @@ const EXEMPLE = {
   prenom: 'Julie', nom: 'Julie Exemple', commande: 'AK1001', date: 'samedi 9 janvier 2027', date_depart: 'dimanche 10 janvier 2027', heure: '10 h',
   parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
   achat: '- Parcours Exploration · Recharge & Vitalité', lien_espace: 'https://reservations.ankhora.care/mon-espace', lien_reserver: 'https://reservations.ankhora.care/reserver',
+  stationnement: stationnementPour('2027-01-09'),
   code: 'JULIEX7K', lien_partage: 'https://reservations.ankhora.care/a/JULIEX7K', lien_portail: 'https://reservations.ankhora.care/ambassadeur/portail', lien: 'https://reservations.ankhora.care/',
 };
 /** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */

@@ -790,6 +790,8 @@ function createApp(db) {
     return { ajouts: ventes.filter((x) => x.vente === 'ajout').length, echanges: ventes.filter((x) => x.vente === 'echange').length, montantVentes: ventes.reduce((t, x) => t + (Number(x.supplement) || 0), 0), clients, histo, soins: so.length, soins90: so.filter((x) => Number(x.duree) >= 90).length, nuits, joursOuverts, occ: o, places: s.places_par_jour, nEsp };
   }
   const moisNom = (m) => new Date(m + '-15T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  // V8 (Val, 22 déc. 2026) : le Sheet envoie le libellé « septembre 2026 » comme un nombre de date (46266) ; on écrit toujours le mois en lettres à partir de AAAAMM.
+  const libelleMois = (mois, libelle) => { const k = String(mois == null ? '' : mois).replace(/\D/g, '').slice(0, 6); if (k.length === 6) return moisNom(k.slice(0, 4) + '-' + k.slice(4)); return /[a-zà-ÿ]/i.test(String(libelle || '')) ? String(libelle) : String(mois || ''); };
   function ecartAk(a, b, fmt = String) {
     if (!a && !b) return '<span class="cmp">—</span>';
     if (!b) return '<span class="up">nouveau</span>';
@@ -892,9 +894,10 @@ function createApp(db) {
     const cumul = (rows, du) => { let s = 0; return rows.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => { s += r.ventes; return { jour: nbJours(du, r.date), v: s }; }); };
     const nbJ = Math.max(nbJours(P.du, P.auAffiche), nbJours(P.pdu, P.pau));
     const DEBUT = '202608'; // août 2026 : avant, les ventes Square mêlent Carbon Living et Ankhora
-    const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes && r.mois >= DEBUT) : [];
+    const hist = F && Array.isArray(F.historique) ? F.historique.map((r) => ({ mois: moisCle(r.mois), libelle: libelleMois(r.mois, r.libelle), ventes: nombre(r.ventes_nettes), nbVentes: nombre(r.ventes), remplace: /^o/i.test(String(r.remplace || '')) })).filter((r) => r.mois && r.ventes && r.mois >= DEBUT) : [];
     const enLigne = {}; const enLigneDetail = {};
-    if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k && k >= DEBUT) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); } }
+    const enLigneCL = {}; const detailCL = {};
+    if (F && Array.isArray(F.en_ligne)) for (const r of F.en_ligne) { const k = moisCle(r.mois); if (k && k >= DEBUT) { enLigne[k] = (enLigne[k] || 0) + nombre(r.montant); enLigneDetail[k] = String(r.detail || ''); enLigneCL[k] = (enLigneCL[k] || 0) + nombre(r.montant); detailCL[k] = String(r.detail || ''); } }
     // V7.2 (Val, 21 déc. 2026) : les ventes en ligne d'ankhora.care (synchro Shopify, sans la caisse déjà dans le Sheet) s'ajoutent au Shopify de Carbon Living
     for (const [m, t] of Object.entries(RP.enLigneParMois(db, '2026-08', P.auj.slice(0, 7)))) {
       const k = m.replace('-', ''); if (!t || k < DEBUT) continue;
@@ -902,7 +905,7 @@ function createApp(db) {
       enLigneDetail[k] = [`ankhora.care ${money(t)}`, enLigneDetail[k] ? `Carbon Living : ${enLigneDetail[k]}` : ''].filter(Boolean).join(' · ');
     }
     const remplace = Object.fromEntries(hist.filter((h) => h.remplace).map((h) => [h.mois, h.ventes]));
-    const mens = F && Array.isArray(F.mensuel) ? F.mensuel.map((r) => ({ mois: moisCle(r.mois), libelle: r.libelle, clients: nombre(r.clients), soins: nombre(r.soins), ventes: nombre(r.ventes_nettes), carbon: nombre(r.carbon), ankhora: nombre(r.ankhora), soins_bio: nombre(r.soins_bio), salaires: nombre(r.salaires_soins), commissions: nombre(r.commissions), pourboires: nombre(r.pourboires_verses), total: nombre(r.total_paye) })).filter((r) => r.mois).map((r) => (remplace[r.mois] != null && r.ventes ? { ...r, ventesRapport: r.ventes, ventes: remplace[r.mois], square: true } : r)) : [];
+    const mens = F && Array.isArray(F.mensuel) ? F.mensuel.map((r) => ({ mois: moisCle(r.mois), libelle: libelleMois(r.mois, r.libelle), clients: nombre(r.clients), soins: nombre(r.soins), ventes: nombre(r.ventes_nettes), carbon: nombre(r.carbon), ankhora: nombre(r.ankhora), soins_bio: nombre(r.soins_bio), salaires: nombre(r.salaires_soins), commissions: nombre(r.commissions), pourboires: nombre(r.pourboires_verses), total: nombre(r.total_paye) })).filter((r) => r.mois).map((r) => (remplace[r.mois] != null && r.ventes ? { ...r, ventesRapport: r.ventes, ventes: remplace[r.mois], square: true } : r)) : [];
     const moisDe = (du, au) => { const out = []; for (let m = du.slice(0, 7); m <= au.slice(0, 7); m = L.addDays(m + '-28', 5).slice(0, 7)) out.push(m.replace('-', '')); return out; };
     const mC = moisDe(P.du, P.au);
     // Historique Square (avant le rapport de gestion) + rapport : ventes nettes par mois, pour montrer la progression
@@ -912,6 +915,9 @@ function createApp(db) {
     const mensC = mens.filter((r) => mC.includes(r.mois));
     const tot = (rows, k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
     const masse = (rows) => { const v = tot(rows, 'ventes'); return v ? (tot(rows, 'salaires') + tot(rows, 'commissions')) / v : null; };
+    // V8 (Val, 22 déc. 2026) : la paie se compare aux ventes totales (sur place + en ligne), et chaque catégorie montre sa part des ventes totales
+    const masseT = (rows) => { const v = rows.reduce((t, r) => t + (r.ventes || 0) + (enLigne[r.mois] || 0), 0); return v ? (tot(rows, 'salaires') + tot(rows, 'commissions')) / v : null; };
+    const partDe = (x, T) => (T && x ? `<br><span class="cmp">${Math.round((x / T) * 100)} %</span>` : '');
     const paieBrut = F && Array.isArray(F.paie) ? F.paie.map((r) => ({ mois: moisCle(r.mois), personne: String(r.personne || ''), jours: nombre(r.jours), salaire: nombre(r.salaire), soins: nombre(r.soins), ajustement: nombre(r.ajustement), commission: nombre(r.commission), pourboires: nombre(r.pourboires), total: nombre(r.total) })).filter((r) => mC.includes(r.mois)) : [];
     const paieP = {};
     for (const r of paieBrut) { const x = paieP[r.personne] || (paieP[r.personne] = { personne: r.personne, jours: 0, salaire: 0, soins: 0, ajustement: 0, commission: 0, pourboires: 0, total: 0 }); for (const k of ['jours', 'salaire', 'soins', 'ajustement', 'commission', 'pourboires', 'total']) x[k] += r[k]; }
@@ -945,10 +951,16 @@ function createApp(db) {
     const akT = akC.reduce((t, v) => t + v.sous_total, 0); const akTP = akP.reduce((t, v) => t + v.sous_total, 0);
     const akEtat = shopify.ankhora.configured() ? etatSynchro('ankhora') + (sv && sv.err ? ` · <span class="err">ventes : erreur — ${esc(sv.err)}</span>` : '')
       : `<span class="err">pas branché</span> (variables vides dans Render : ${['SHOPIFY_SHOP', 'SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET'].filter((x) => !(process.env[x] || '').trim()).join(', ')})`;
-    const akBloc = `<h3 class="serif">Ventes en ligne · ankhora.care</h3>
-        <div class="cards">${card('Ventes en ligne ankhora.care', esc(money(akT)), `${akC.length} commande${akC.length > 1 ? 's' : ''} · ${ecartAk(akT, akTP, money)}`)}</div>
-        ${akC.length ? `<div class="tw"><table><thead><tr><th>Commande</th><th>Date</th><th>Achat</th><th>Avant taxes</th></tr></thead><tbody>${akC.map((v) => `<tr><td>${esc(v.numero)}</td><td>${esc(courte(v.date))}</td><td>${esc(v.lignes.map((l) => (l.quantite > 1 ? l.quantite + ' × ' : '') + l.titre + (l.variante && l.variante !== 'Default Title' ? ' · ' + l.variante : '')).join(', '))}</td><td>${money2(v.sous_total)}${v.rembourse ? ` <span class="down">remboursé ${money2(v.rembourse)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="msg">Aucune commande en ligne sur ankhora.care pour cette période.</p>'}
-        <p class="note">Shopify ankhora.care : ${akEtat}. Ces ventes ne sont pas dans le rapport de gestion (Google Sheet) : elles s’ajoutent aux ventes sur place.</p>`;
+    // V8 (Val, 22 déc. 2026) : en haut, seulement le total des ventes en ligne (ankhora.care + parcours Ankhora vendus sur le Shopify de Carbon Living) ;
+    // le détail des deux boutiques est dans « Détail des ventes Shopify », fermé en bas de la page.
+    const mCL = moisDe(P.du, P.au).filter((k) => enLigneCL[k]);
+    const clT = mCL.reduce((t, k) => t + enLigneCL[k], 0);
+    const akBloc = `<h3 class="serif">Ventes en ligne</h3>
+        <div class="cards">${card('Ventes en ligne', esc(money(akT + clT)), `ankhora.care ${esc(money(akT))} (${akC.length} commande${akC.length > 1 ? 's' : ''}) · Shopify Carbon Living ${esc(money(clT))}${mCL.length > 1 || (mCL.length && !P.moisEntier) ? ' (mois entiers)' : ''}<br>${ecartAk(akT, akTP, money)} sur ankhora.care · détail en bas de la page`)}</div>`;
+    const clDetail = mCL.length ? `<h4 style="margin:14px 0 6px">Shopify Carbon Living · parcours Ankhora</h4><ul>${mCL.map((k) => `<li>${esc(moisNom(k.slice(0, 4) + '-' + k.slice(4)))} : <b>${money2(enLigneCL[k])}</b>${detailCL[k] ? ' · ' + esc(detailCL[k]) : ''}</li>`).join('')}</ul><p class="note">Totaux du mois, avant taxes, mis à jour chaque soir par le rapport de gestion.</p>` : '';
+    const CMD_VISIBLES = 6;
+    const ligneCmd = (v) => `<details class="cmd"><summary><span><b>${esc(v.numero)}</b> · ${esc(v.client || 'Client')} <span class="pill">${v.canal === 'caisse' ? 'Caisse' : 'En ligne'}</span></span><span>${esc(heureLocale(v.cree_le.replace('T', ' ').replace('Z', '')))} · <b>${money2(v.sous_total)}</b>${v.rembourse ? ` <span class="down">remboursé ${money2(v.rembourse)}</span>` : ''}</span></summary>
+          <ul>${v.lignes.map((l) => `<li>${l.quantite} × ${esc(l.titre)}${l.variante ? ' · ' + esc(l.variante) : ''} (${esc(l.categorie)}) · ${money2(l.montant)}</li>`).join('')}</ul></details>`;
 
     return page('Indicateurs', `<style>
       .ak{--carbon:#1A1714;--basalt:#2C2724;--linen:#ECE4D7;--ember:#C57B4E;--copper:#B07A55;--stone:#7A716A;--sand:#C9BBA8;background:var(--carbon);color:var(--linen);border-radius:14px;padding:clamp(18px,4vw,44px);display:flex;flex-direction:column;gap:44px;margin:0 calc(-1 * clamp(0px,2vw,24px))}
@@ -1082,7 +1094,7 @@ function createApp(db) {
           ${card('Ventes nettes sur place', esc(money(tot(mensC, 'ventes'))), mC.includes(auj.slice(0, 7).replace('-', '')) ? 'mois en cours : à date' : '')}
           ${card('Ventes en ligne', esc(money(mC.reduce((t, k) => t + (enLigne[k] || 0), 0))), esc(mC.map((k) => enLigneDetail[k]).filter(Boolean).join(' · ') || 'ankhora.care et Shopify Carbon Living, prépayé'))}
           ${card('Total à payer', esc(money(tot(mensC, 'total'))), 'salaires, soins, commissions et pourboires')}
-          ${card('Paie / ventes nettes', pct(masse(mensC)), 'salaires, soins et commissions, sans les pourboires')}
+          ${card('Paie / ventes totales', pct(masseT(mensC)), 'salaires, soins et commissions (sans les pourboires) sur les ventes sur place et en ligne')}
           ${card('Ventes par client', tot(mensC, 'clients') ? esc(money(tot(mensC, 'ventes') / tot(mensC, 'clients'))) : '—', `${nb(tot(mensC, 'clients'))} clients`)}
         </div>` : '<p class="verrou">Rien reçu du Google Sheet pour ces mois. Une fois le script installé, ces chiffres arrivent chaque nuit.</p>'}
         ${paie.length ? `<h3 class="serif">Qui a gagné quoi</h3>
@@ -1094,16 +1106,18 @@ function createApp(db) {
         <div class="legend"><span><i style="background:#C57B4E"></i>Ventes sur place</span><span><i style="background:#C9BBA8"></i>Ventes en ligne · promos et parcours prépayés</span></div>
         ${svgMois(serie)}` : ''}
         ${mens.some((r) => r.ventes) ? `<h3 class="serif">Mois par mois</h3>
-        <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Ventes sur place</th><th>En ligne</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Ventes / client</th><th>Total payé</th><th>Paie / ventes</th></tr></thead><tbody>
-          ${hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).sort((a, b) => (a.mois < b.mois ? -1 : 1)).map((h) => `<tr><td>${esc(h.libelle || h.mois)} <span class="cmp">(Square)</span></td><td class="zero">—</td><td class="zero">—</td><td>${money(h.ventes)}</td><td>${enLigne[h.mois] ? money(enLigne[h.mois]) : '—'}</td><td><b>${money(h.ventes + (enLigne[h.mois] || 0))}</b></td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td></tr>`).join('')}
-          ${mens.filter((r) => r.ventes).map((r) => `<tr><td>${esc(r.libelle || r.mois)}${r.mois === auj.slice(0, 7).replace('-', '') ? ' <span class="cmp">(à date)</span>' : ''}</td><td>${nb(r.clients)}</td><td>${nb(r.soins)}</td><td>${money(r.ventes)}${r.square ? ' <span class="cmp">(Square)</span>' : ''}</td><td>${enLigne[r.mois] ? money(enLigne[r.mois]) : '—'}</td><td><b>${money(r.ventes + (enLigne[r.mois] || 0))}</b></td><td>${money(r.carbon)}</td><td>${money(r.ankhora)}</td><td>${money(r.soins_bio)}</td><td>${r.clients ? money(r.ventes / r.clients) : '—'}</td><td>${money(r.total)}</td><td>${pct(masse([r]))}</td></tr>`).join('')}
-        </tbody></table></div><p class="note">Depuis août 2026. Août vient de Square, sans les produits Carbon ni les montants libres sans nom (qui mêlaient Carbon Living et Ankhora) ; il n’a pas de clients ni de paie. Septembre utilise le calcul Square. « En ligne » : commandes en ligne d’ankhora.care, plus les promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente. Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
+        <div class="tw"><table><thead><tr><th>Mois</th><th>Clients</th><th>Soins</th><th>Soins / clients</th><th>Ventes sur place</th><th>En ligne</th><th>Total</th><th>Carbon</th><th>Ankhora</th><th>Soins bio</th><th>Repas, bistro, autres</th><th>Ventes / client</th><th>Salaires, commissions et pourboires</th><th>Paie / ventes totales</th></tr></thead><tbody>
+          ${hist.filter((h) => !mens.some((r) => r.mois === h.mois && r.ventes)).sort((a, b) => (a.mois < b.mois ? -1 : 1)).map((h) => { const T = h.ventes + (enLigne[h.mois] || 0); return `<tr><td>${esc(h.libelle || h.mois)}</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td>${money(h.ventes)}</td><td>${enLigne[h.mois] ? money(enLigne[h.mois]) + partDe(enLigne[h.mois], T) : '—'}</td><td><b>${money(T)}</b></td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td><td class="zero">—</td></tr>`; }).join('')}
+          ${mens.filter((r) => r.ventes).map((r) => { const T = r.ventes + (enLigne[r.mois] || 0); const autres = r.ventes - r.carbon - r.ankhora - r.soins_bio; return `<tr><td>${esc(r.libelle || r.mois)}${r.mois === auj.slice(0, 7).replace('-', '') ? ' <span class="cmp">(à date)</span>' : ''}</td><td>${nb(r.clients)}</td><td>${nb(r.soins)}</td><td>${r.clients ? pct(r.soins / r.clients) : '—'}</td><td>${money(r.ventes)}</td><td>${enLigne[r.mois] ? money(enLigne[r.mois]) + partDe(enLigne[r.mois], T) : '—'}</td><td><b>${money(T)}</b></td><td>${money(r.carbon)}${partDe(r.carbon, T)}</td><td>${money(r.ankhora)}${partDe(r.ankhora, T)}</td><td>${money(r.soins_bio)}${partDe(r.soins_bio, T)}</td><td>${money(Math.max(0, autres))}${partDe(Math.max(0, autres), T)}</td><td>${r.clients ? money(r.ventes / r.clients) : '—'}</td><td>${money(r.total)}</td><td>${pct(masseT([r]))}</td></tr>`; }).join('')}
+        </tbody></table></div><p class="note">Depuis août 2026. Le pourcentage sous chaque montant est sa part des ventes totales (sur place + en ligne). Soins / clients : la part des clients qui ont pris un soin de bio-optimisation. Repas, bistro, autres : repas, bistro et petits achats, moins les remises. Salaires, commissions et pourboires : tout ce qui est payé à l’équipe dans le mois (salaires d’accueil, soins payés aux thérapeutes, commissions, pourboires). Paie / ventes totales : salaires, soins et commissions (sans les pourboires, payés par les clients) divisés par les ventes totales ; c’est la part de chaque dollar vendu qui sert à payer l’équipe. Août vient de Square, sans les produits Carbon ni les montants libres sans nom ; il n’a pas de clients ni de paie. « En ligne » : commandes en ligne d’ankhora.care, plus les promos et parcours Ankhora vendus sur le Shopify de Carbon Living, comptés dans le mois de la vente. Les 7 et 8 novembre (bootcamp) appartiennent à Carbon Living et ne sont pas comptés.</p>` : ''}
       </section>` : ''}
 
       <section>
-        <details class="plus"><summary>Détail des commandes Shopify de la période (${cmd.length})${sv ? ` · mise à jour ${esc(sv.quand)}` : ''}</summary>
-        ${cmd.map((v) => `<details class="cmd"><summary><span><b>${esc(v.numero)}</b> · ${esc(v.client || 'Client')} <span class="pill">${v.canal === 'caisse' ? 'Caisse' : 'En ligne'}</span></span><span>${esc(heureLocale(v.cree_le.replace('T', ' ').replace('Z', '')))} · <b>${money2(v.sous_total)}</b>${v.rembourse ? ` <span class="down">remboursé ${money2(v.rembourse)}</span>` : ''}</span></summary>
-          <ul>${v.lignes.map((l) => `<li>${l.quantite} × ${esc(l.titre)}${l.variante ? ' · ' + esc(l.variante) : ''} (${esc(l.categorie)}) · ${money2(l.montant)}</li>`).join('')}</ul></details>`).join('') || '<p class="msg">Aucune commande Shopify pour cette période.</p>'}
+        <details class="plus"><summary>Détail des ventes Shopify de la période : ankhora.care (${cmd.length}) et Carbon Living${sv ? ` · mise à jour ${esc(sv.quand)}` : ''}</summary>
+        <h4 style="margin:14px 0 6px">ankhora.care</h4>
+        ${cmd.slice(0, CMD_VISIBLES).map(ligneCmd).join('') || '<p class="msg">Aucune commande Shopify pour cette période.</p>'}
+        ${cmd.length > CMD_VISIBLES ? `<details class="plus"><summary>Voir les ${cmd.length - CMD_VISIBLES} autres commandes</summary>${cmd.slice(CMD_VISIBLES).map(ligneCmd).join('')}</details>` : ''}
+        ${clDetail}
           <form method="post" action="/equipe/indicateurs/maj" class="nav" style="margin-top:12px"><button>Relire les commandes Shopify</button></form></details>
       </section>
 
@@ -1394,7 +1408,7 @@ function createApp(db) {
       <p class="muted">Les annulations faites avant la version 5 n’ont ni date ni auteur.</p>`, { equipe: true });
   }
 
-  function pageJournee(date, msg, err) {
+  function pageJournee(date, msg, err, moi) {
     const j = L.journee(db, date);
     const s = settings(db);
     // 6 mois de journées à faire défiler sur le côté (au moins jusqu'à la date choisie)
@@ -1460,9 +1474,10 @@ function createApp(db) {
             <div><dt>Réservée</dt><dd>${r.source === 'client' ? 'en ligne, par le client' : 'par l’équipe'}</dd></div>
             <div><dt>Confirmation</dt><dd>${!r.courriel ? 'aucun courriel' : r.confirmation_le ? `envoyée le ${esc(heureLocale(r.confirmation_le))}` : '<em class="jw">pas encore envoyée</em>'}</dd></div>
             ${r.note ? `<div><dt>Note</dt><dd>${esc(r.note)}</dd></div>` : ''}
+            ${r.corrige ? `<div><dt>Corrigée</dt><dd>${esc(r.corrige)}</dd></div>` : ''}
           </dl>
           <div class="jact">
-            <a class="jb" href="/equipe/modifier?id=${r.id}">Modifier</a>
+            ${corrigeable(date, moi) ? `<a class="jb" href="#mod-${r.id}" onclick="var d=document.getElementById('mod-${r.id}');d.open=!d.open;if(d.open)d.scrollIntoView({block:'nearest'});return false">Modifier</a>` : '<span class="jb jb--off" title="Plus de 7 jours : seule une administratrice peut corriger">Journée fermée</span>'}
             ${btnConf(r)}
             <details class="jan"><summary class="jb">Annuler</summary>
               <p>Elle a prévenu ?</p>
@@ -1471,6 +1486,7 @@ function createApp(db) {
             </details>
           </div>
         </div>
+        ${corrigeable(date, moi) ? `<details class="jmod" id="mod-${r.id}"><summary>Modifier la fiche de ${esc(String(r.nom).split(' ')[0])} : repas, état, parcours, contacts, note</summary><div class="jmodp">${date < L.today() ? '<p class="jw">Journée passée : la correction sera notée avec ton nom et l’heure.</p>' : ''}${formModifier(r, true)}</div></details>` : ''}
       </article>`;
     }).join('');
     // Soins de personnes qui n'ont pas de réservation ce jour-là (ajoutés sur place)
@@ -1556,6 +1572,9 @@ function createApp(db) {
       .jact form{margin:0;display:flex}
       .jan{grid-column:1 / -1}.jan summary{list-style:none}.jan summary::-webkit-details-marker{display:none}.jan[open] summary{background:#3A332E}
       .jan p{margin:10px 0 6px;color:var(--sand);font-size:14px}.jan form{margin-top:6px}
+      .jmod{grid-column:1 / -1;margin-top:4px}.jmod>summary{cursor:pointer;color:var(--sand);font-size:13px;letter-spacing:.04em}
+      .jmodp{background:#F6F1EA;color:#1A1714;border-radius:12px;padding:16px;margin-top:10px}.jr .jmodp h3,.jr .jmodp label{color:#1A1714}.jr .jmodp a{color:#1A1714}.jmodp .card{margin:0;box-shadow:none;background:transparent;padding:0}
+      @media print{.jmod{display:none!important}}
       .jb{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:48px;padding:6px 10px;margin:0;border:1px solid var(--copper);border-radius:999px;background:transparent;color:var(--linen);font:600 11px/1.25 'Source Sans 3',Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
       .jr a.jb{color:var(--linen)}
       .jb:hover{background:var(--ember);border-color:var(--ember);color:var(--carbon)}.jr a.jb:hover{color:var(--carbon)}
@@ -1650,12 +1669,19 @@ ${selPlage('')}
     const liste = th.some((t) => t.id === so.therapeute_id) || !so.therapeute_id ? th : [...th, { id: so.therapeute_id, nom: so.therapeute || 'Thérapeute' }];
     return `<select class="th-vif" data-soin="${so.id}" data-avant="${so.therapeute_id || ''}" aria-label="Thérapeute"><option value="">À assigner</option>${liste.map((t) => `<option value="${t.id}" ${t.id === so.therapeute_id ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select>`;
   }
+  // V8 (Val, 22 déc. 2026) : dans le carré de la cliente, on dit tout de suite comment le soin a été vendu (acheté en plus ou échangé contre une station),
+  // sinon « Soins vendus sur place » reste à 0 dans les Indicateurs. Le choix s'enregistre tout de suite, avec le prix de la carte.
+  function selVente(so) {
+    return `<select class="vente-vif" data-soin="${so.id}" data-avant="${so.vente || ''}" aria-label="Comment il a été vendu">
+      <option value="">Prépayé ou réservé d’avance</option><option value="ajout" ${so.vente === 'ajout' ? 'selected' : ''}>Acheté en plus, sur place</option><option value="echange" ${so.vente === 'echange' ? 'selected' : ''}>Échangé contre une station</option></select><span class="th-ok" data-vente="${so.id}"></span>`;
+  }
   function ligneSoinFiche(so, th, date) {
     return `<div class="sf"><b>${esc(so.type)} ${so.duree} min</b>${so.heure ? ` · ${esc(so.heure)}` : ''}${so.commande ? ` <span class="muted">· ${esc(so.commande)}</span>` : ''}
       <span class="sf-th">${selTherapeute(so, th)}<span class="th-ok" data-soin="${so.id}"></span></span>
+      ${selVente(so)}
       <form method="post" action="/equipe/soins/annuler" class="sf-x" onsubmit="return confirm('Retirer ce soin ?')"><input type="hidden" name="id" value="${so.id}"><input type="hidden" name="date" value="${date}"><input type="hidden" name="retour" value="journee"><button title="Retirer ce soin">Retirer</button></form></div>`;
   }
-  const SCRIPT_TH_VIF = `<style>.sf{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 8px}.sf-th select,.sj select{width:auto;min-width:150px;margin:0;padding:6px 10px;font-size:14px}.th-ok{font-size:13px;color:#7FB3A0;margin-left:6px}.th-ok.err{color:#D9725F}
+  const SCRIPT_TH_VIF = `<style>.sf{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0 0 8px}.sf-th select,.sj select,.sf select.vente-vif{width:auto;min-width:150px;margin:0;padding:6px 10px;font-size:14px}.th-ok{font-size:13px;color:#7FB3A0;margin-left:6px}.th-ok.err{color:#D9725F}
     .sf-x{margin:0}.sf-x button{background:none;border:0;color:inherit;opacity:.6;text-decoration:underline;cursor:pointer;font-size:12px;padding:0}
     .sj-g{margin:18px 0 6px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}.sj-g h4{margin:0;font-size:17px}.sj-g form{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0}.sj-g form select{min-width:0}.sj-g form .btn{margin:0}
     .sj table{width:100%;border-collapse:collapse;background:transparent}.sj td,.sj th{padding:8px 6px;border-top:1px solid rgba(142,132,124,.35);text-align:left;vertical-align:top;font-size:14px;background:transparent;color:inherit}.sj th{font-size:11px;letter-spacing:.12em;text-transform:uppercase;opacity:.7}
@@ -1665,7 +1691,12 @@ ${selPlage('')}
       fetch('/equipe/soins/assigner',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:'ajax=1&id='+encodeURIComponent(id)+'&therapeute='+encodeURIComponent(v)})
         .then(function(r){if(!r.ok)throw new Error(r.status===403?'Votre accès ne permet pas ce changement.':'Pas enregistré, réessayez.');return r.json();})
         .then(function(){document.querySelectorAll('select.th-vif[data-soin="'+id+'"]').forEach(function(x){x.value=v;x.setAttribute('data-avant',v);var tr=x.closest('tr');if(tr)tr.classList.toggle('libre',!v);});ok.forEach(function(o){o.textContent='✓ Enregistré';});})
-        .catch(function(e){s.value=s.getAttribute('data-avant');ok.forEach(function(o){o.className='th-ok err';o.textContent=e.message;});});});});})();</script>`;
+        .catch(function(e){s.value=s.getAttribute('data-avant');ok.forEach(function(o){o.className='th-ok err';o.textContent=e.message;});});});});
+      document.querySelectorAll('select.vente-vif').forEach(function(s){s.addEventListener('change',function(){var id=s.getAttribute('data-soin'),v=s.value,ok=document.querySelector('.th-ok[data-vente="'+id+'"]');if(ok){ok.className='th-ok';ok.textContent='…';}
+        fetch('/equipe/soins/vente',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:'ajax=1&id='+encodeURIComponent(id)+'&vente='+encodeURIComponent(v)})
+          .then(function(r){if(!r.ok)throw new Error(r.status===403?'Votre accès ne permet pas ce changement.':'Pas enregistré, réessayez.');return r.json();})
+          .then(function(j){s.setAttribute('data-avant',v);if(ok)ok.textContent='✓ Enregistré'+(j.supplement?' · '+j.supplement+' $':'');})
+          .catch(function(e){s.value=s.getAttribute('data-avant');if(ok){ok.className='th-ok err';ok.textContent=e.message;}});});});})();</script>`;
 
   function listeSoinsJour(date, o = {}) {
     const soins = S.duJour(db, date);
@@ -1828,13 +1859,12 @@ ${selPlage('')}
   }
 
   const ETATS = ['Clarté mentale', 'Recharge & Vitalité', 'Calme & Régulation', 'Ancrage & Équilibre', 'Optimisation & Performance'];
-  function pageModifier(r, err) {
+  // V8 (Val, 22 déc. 2026) : le même formulaire sert dans la page Modifier et directement dans le carré de la cliente (onglet Journée)
+  function formModifier(r, enLigne) {
     const produits = db.prepare('SELECT * FROM produits ORDER BY rowid').all();
     const esp = L.espaces(db);
     const cur = r.espace_id && db.prepare('SELECT nom FROM espaces WHERE id = ?').get(r.espace_id);
-    const opt = (v, sel) => `<option ${v === sel ? 'selected' : ''}>${esc(v)}</option>`;
-    return page('Modifier', `<p class="lbl">Modifier la réservation</p><h1>${esc(r.nom)}</h1>${err ? `<p class="err">${esc(err)}</p>` : ''}
-      <form method="post" action="/equipe/modifier" class="card"><input type="hidden" name="id" value="${r.id}">
+    return `<form method="post" action="/equipe/modifier" class="card${enLigne ? ' jmodf' : ''}"><input type="hidden" name="id" value="${r.id}">
       <div class="row2">
         <div><label>Date</label><input type="date" name="date" value="${r.date}" required></div>
         <div><label>Nom</label><input name="nom" value="${esc(r.nom)}" required></div>
@@ -1849,7 +1879,15 @@ ${selPlage(r.plage)}
       <label>Note</label><textarea name="note" rows="4">${esc(r.note || '')}</textarea>
       ${champsRepas(R.deReservation(db, r.id))}
       <label><input type="checkbox" name="hors" value="1" ${r.hors_capacite ? 'checked' : ''}>Accepter même si la journée est complète ou fermée</label>
-      <button class="btn">Enregistrer</button> <a class="btn btn--line" href="/equipe?date=${r.date}">Retour</a></form>`, { equipe: true });
+      <p class="muted">Changer les repas, l’état, les contacts ou la note se fait toujours, même si la journée est complète.</p>
+      <button class="btn">Enregistrer</button>${enLigne ? '' : ` <a class="btn btn--line" href="/equipe?date=${r.date}">Retour</a>`}</form>`;
+  }
+  // V8 : une journée passée se corrige pendant 7 jours par l'équipe ; ensuite, seulement par une administratrice (les archives restent fiables)
+  const JOURS_CORRECTION = 7;
+  const corrigeable = (date, moi) => date >= L.addDays(L.today(), -JOURS_CORRECTION) || (moi && moi.role === 'admin');
+  function pageModifier(r, err) {
+    return page('Modifier', `<p class="lbl">Modifier la réservation</p><h1>${esc(r.nom)}</h1>${err ? `<p class="err">${esc(err)}</p>` : ''}
+      ${formModifier(r)}`, { equipe: true });
   }
 
   function pageReglages(msg) {
@@ -2954,7 +2992,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         }
         if (p === '/equipe') {
           const d = url.searchParams.get('date');
-          return send(res, 200, pageJournee(/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : L.today(), url.searchParams.get('ok')));
+          return send(res, 200, pageJournee(/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : L.today(), url.searchParams.get('ok'), null, moi));
         }
         if (p === '/equipe/achats') {
           return send(res, 200, pageAchats((url.searchParams.get('q') || '').trim(), url.searchParams.get('etape') || '', url.searchParams.get('source') || '', url.searchParams.get('ok')));
@@ -3084,14 +3122,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         }
         if (p === '/equipe/reserver' && req.method === 'POST') {
           const f = await body(req);
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') || !(f.nom || '').trim()) return send(res, 400, pageJournee(L.today(), null, 'Date et nom obligatoires.'));
-          if (PARCOURS_AVEC_ETAT.includes(f.produit) && !ETATS_LISTE.includes(f.etat)) return send(res, 400, pageJournee(f.date, null, 'Choisissez l’état (Clarté, Recharge, Calme, Ancrage ou Performance) à côté de la profondeur.'));
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') || !(f.nom || '').trim()) return send(res, 400, pageJournee(L.today(), null, 'Date et nom obligatoires.', moi));
+          if (PARCOURS_AVEC_ETAT.includes(f.produit) && !ETATS_LISTE.includes(f.etat)) return send(res, 400, pageJournee(f.date, null, 'Choisissez l’état (Clarté, Recharge, Calme, Ancrage ou Performance) à côté de la profondeur.', moi));
           const r = L.reserver(db, {
             date: f.date, produit: f.produit, etat: f.etat, espaceNom: f.espace || null, nom: f.nom.trim(), courriel: f.courriel,
             telephone: f.telephone, commande: (f.commande || '').trim().toUpperCase() || null, personnes: Math.max(1, Math.min(20, Number(f.personnes) || 1)),
             note: f.note, source: 'equipe', horsCapacite: Boolean(f.hors), plage: f.plage || null,
           });
-          if (!r.ok) return send(res, 409, pageJournee(f.date, null, r.raison + ' Cochez « Réserver même si… » pour passer outre.'));
+          if (!r.ok) return send(res, 409, pageJournee(f.date, null, r.raison + ' Cochez « Réserver même si… » pour passer outre.', moi));
           R.remplacer(db, r.id, R.depuisFormulaire(f));
           AC.lier(db);
           const repris = (f.commande || '').trim() ? S.reprendreEnAttente(db, r.id, { commande: f.commande.trim().toUpperCase() }) : 0;
@@ -3101,12 +3139,15 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         }
         if (p === '/equipe/modifier' && req.method === 'GET') {
           const r = db.prepare(`SELECT * FROM reservations WHERE id = ? AND statut = 'confirmee'`).get(Number(url.searchParams.get('id')));
+          if (r && !corrigeable(r.date, moi)) return send(res, 403, pageModifier(r, `Cette journée a plus de ${JOURS_CORRECTION} jours : seule une administratrice peut la corriger.`));
           return r ? send(res, 200, pageModifier(r)) : redirect(res, '/equipe');
         }
         if (p === '/equipe/modifier' && req.method === 'POST') {
           const f = await body(req);
           const id = Number(f.id);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '') || !(f.nom || '').trim()) return redirect(res, '/equipe/modifier?id=' + id);
+          const avant = db.prepare('SELECT * FROM reservations WHERE id = ?').get(id);
+          if (avant && (!corrigeable(avant.date, moi) || !corrigeable(f.date, moi))) return send(res, 403, pageModifier(avant, `Cette journée a plus de ${JOURS_CORRECTION} jours : seule une administratrice peut la corriger, pour garder les archives fiables.`));
           if (PARCOURS_AVEC_ETAT.includes(f.produit) && !ETATS_LISTE.includes(f.etat)) { const r0 = db.prepare('SELECT * FROM reservations WHERE id = ?').get(id); return send(res, 400, pageModifier(r0 || { id, nom: f.nom, date: f.date }, 'Choisissez l’état à côté de la profondeur.')); }
           const v = L.modifier(db, id, {
             date: f.date, produit: f.produit, etat: f.etat, espaceNom: f.espace || null, nom: f.nom.trim(), courriel: f.courriel,
@@ -3116,9 +3157,17 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
             const r = db.prepare('SELECT * FROM reservations WHERE id = ?').get(id);
             return send(res, 409, pageModifier(r || { id, nom: f.nom, date: f.date }, v.raison));
           }
+          const repasAvant = R.deReservation(db, id).map((x) => `${x.moment} ${x.choix} ×${x.quantite}`).join(', ');
           R.remplacer(db, id, R.depuisFormulaire(f));
           S.suivreReservation(db, id);
           AC.lier(db);
+          // V8 : une correction faite après la journée est notée sur la fiche (qui, quand) et au journal (repas avant → après)
+          if (avant && avant.date < L.today()) {
+            const quand = new Date().toLocaleString('fr-CA', { timeZone: L.TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+            db.prepare('UPDATE reservations SET corrige = ? WHERE id = ?').run(`le ${quand} par ${moi && moi.nom ? String(moi.nom).split(' ')[0] : 'l’équipe'}`, id);
+            const repasApres = R.deReservation(db, id).map((x) => `${x.moment} ${x.choix} ×${x.quantite}`).join(', ');
+            AU.noter(db, moi, 'Correction d’une journée passée', `Réservation ${id} du ${avant.date} · repas avant : ${repasAvant || 'aucun'} · après : ${repasApres || 'aucun'}`);
+          }
           return redirect(res, `/equipe?date=${f.date}&ok=${encodeURIComponent('Réservation modifiée.')}`);
         }
         if (p === '/equipe/annuler' && req.method === 'POST') {
@@ -3204,6 +3253,19 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           }
           const jr = Math.min(92, Math.max(1, Number(f.jours) || 14));
           return redirect(res, `/equipe/soins?du=${encodeURIComponent(f.du || '')}&jours=${jr}&ok=${encodeURIComponent(n ? `Changements enregistrés (${n} changement${n > 1 ? 's' : ''}).` : 'Aucun changement.')}`);
+        }
+        if (p === '/equipe/soins/vente' && req.method === 'POST') {
+          const f = await body(req);
+          const so = db.prepare('SELECT * FROM soins WHERE id = ?').get(Number(f.id));
+          const vente = ['ajout', 'echange'].includes(f.vente) ? f.vente : null;
+          let supp = null;
+          if (so) {
+            // Le prix de la carte, sauf si un montant différent avait déjà été inscrit pour cette même façon de vendre
+            supp = vente ? (so.vente === vente && so.supplement != null ? Number(so.supplement) : S.prixVente(so.type, so.duree, vente)) : null;
+            db.prepare('UPDATE soins SET vente = ?, supplement = ?, station_remplacee = CASE WHEN ? = \'echange\' THEN station_remplacee ELSE NULL END WHERE id = ?').run(vente, supp, vente, so.id);
+          }
+          res.writeHead(so ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(JSON.stringify({ ok: Boolean(so), supplement: supp }));
         }
         if (p === '/equipe/soins/assigner' && req.method === 'POST') {
           const f = await body(req);

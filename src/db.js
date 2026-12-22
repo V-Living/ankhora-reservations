@@ -128,6 +128,8 @@ function open(file) {
   // V5 (Valérie, 13 déc. 2026) : on garde la trace des annulations et des absences pour les statistiques
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_le TEXT');
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'annule_par'").get()) db.exec('ALTER TABLE reservations ADD COLUMN annule_par TEXT');
+  // V8 (Val, 22 déc. 2026) : une réservation corrigée après sa journée garde la trace de qui l'a corrigée et quand
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'corrige'").get()) db.exec('ALTER TABLE reservations ADD COLUMN corrige TEXT');
   // Promo portes ouvertes des 3 et 4 janvier : elle comprend un soin nocturne (Valérie, 7 déc. 2026)
   db.exec("UPDATE produits SET nuit = 1 WHERE handle LIKE 'ancien-%' AND (handle LIKE '%po-3-4%' OR handle LIKE '%po-34%' OR lower(nom) LIKE 'po 3%4%') AND nuit = 0");
   // Anciens forfaits « 1 dodo » ou « + nuit » : ils comprennent un soin nocturne

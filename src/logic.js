@@ -187,7 +187,11 @@ function modifier(db, id, c, horsCapacite) {
   const espaceNom = retirer ? null : c.espaceNom || null;
   // Un soin nocturne peut s'ajouter à n'importe quel parcours (ex. ancien forfait avec une nuit)
   const garderNuit = !retirer && !espaceNom && cur.espace_id;
-  const v = verifier(db, n.date, n.produit, { personnes: Number(n.personnes) || 1, espaceNom, horsCapacite, nuit: Boolean(espaceNom) || (garderNuit && cur.date !== n.date) });
+  // V8 (Val, 22 déc. 2026) : changer les repas, l'état, les contacts ou la note d'une réservation ne doit jamais être bloqué
+  // par « journée complète » ou « date passée » : seul un changement de date, de parcours, de personnes en plus ou d'espace de nuit se vérifie.
+  const curEsp = cur.espace_id ? (espaces(db, true).find((e) => e.id === cur.espace_id) || {}).nom : null;
+  const leger = n.date === cur.date && n.produit === cur.produit && (Number(n.personnes) || 1) <= (Number(cur.personnes) || 1) && (!espaceNom || espaceNom === curEsp);
+  const v = verifier(db, n.date, n.produit, { personnes: Number(n.personnes) || 1, espaceNom, horsCapacite: horsCapacite || leger, nuit: Boolean(espaceNom) || (garderNuit && cur.date !== n.date) });
   db.prepare(`UPDATE reservations SET statut = 'confirmee' WHERE id = ?`).run(id);
   if (!v.ok) return v;
   let espace_id = retirer ? null : v.espace_id;
