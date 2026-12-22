@@ -14,7 +14,8 @@ const VARIABLES = {
 };
 
 // V8 (Val, 22 déc. 2026) : le plan du stationnement va dans chaque confirmation, en image dans le courriel (pas en pièce jointe).
-// Plan d'hiver du 1er novembre au 30 avril, plan d'été du 1er mai au 31 octobre, selon la date de la visite.
+// Plan d'hiver du 15 novembre au 30 avril, plan d'été du 1er mai au 14 novembre, selon la date de la visite (Val, 22 déc. 2026).
+// Le changement se fait tout seul : chaque courriel choisit son plan au moment où il est préparé, d'après la date de la visite.
 const BASE = () => process.env.BASE_URL || 'https://reservations.ankhora.care';
 const STATIONNEMENT = {
   hiver: `Quatre endroits, tous indiqués sur le plan :
@@ -28,7 +29,7 @@ const STATIONNEMENT = {
 - **C :** le long du chemin à l’arrière de la maison (6 places). Laisse assez de place pour que les autos passent à côté de la tienne.
 - **D :** au Parc de loisirs (4 minutes de marche)`,
 };
-const saison = (iso) => { const m = Number(String(iso || '').slice(5, 7)); return m >= 5 && m <= 10 ? 'ete' : 'hiver'; };
+const saison = (iso) => { const md = String(iso || '').slice(5, 10); return md >= '05-01' && md < '11-15' ? 'ete' : 'hiver'; };
 function stationnementPour(iso) {
   const k = saison(iso);
   return `${STATIONNEMENT[k]}
@@ -345,4 +346,4 @@ function apercu(cle, m) {
   return document(sujet, page(sujet, enHtml(remplir(m.corps, v))));
 }
 
-module.exports = { fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
+module.exports = { saison, fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };

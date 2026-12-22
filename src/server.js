@@ -787,7 +787,8 @@ function createApp(db) {
     const o = joursOuverts ? { places: clients / (joursOuverts * s.places_par_jour), soins: charge / joursOuverts, nuits: nuits / (joursOuverts * nEsp) } : { places: null, soins: null, nuits: null };
     o.moyenne = joursOuverts ? (o.places + o.soins + o.nuits) / 3 : null;
     const ventes = so.filter((x) => x.vente);
-    return { ajouts: ventes.filter((x) => x.vente === 'ajout').length, echanges: ventes.filter((x) => x.vente === 'echange').length, montantVentes: ventes.reduce((t, x) => t + (Number(x.supplement) || 0), 0), clients, histo, soins: so.length, soins90: so.filter((x) => Number(x.duree) >= 90).length, nuits, joursOuverts, occ: o, places: s.places_par_jour, nEsp };
+    const val = (k) => ventes.filter((x) => x.vente === k).reduce((t, x) => t + (Number(x.supplement) || 0), 0);
+    return { valAjouts: val('ajout'), valEchanges: val('echange'), ajouts: ventes.filter((x) => x.vente === 'ajout').length, echanges: ventes.filter((x) => x.vente === 'echange').length, montantVentes: ventes.reduce((t, x) => t + (Number(x.supplement) || 0), 0), clients, histo, soins: so.length, soins90: so.filter((x) => Number(x.duree) >= 90).length, nuits, joursOuverts, occ: o, places: s.places_par_jour, nEsp };
   }
   const moisNom = (m) => new Date(m + '-15T12:00:00Z').toLocaleDateString('fr-CA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   // V8 (Val, 22 déc. 2026) : le Sheet envoie le libellé « septembre 2026 » comme un nombre de date (46266) ; on écrit toujours le mois en lettres à partir de AAAAMM.
@@ -1053,7 +1054,8 @@ function createApp(db) {
           ${occCard('Soins de bio-optimisation', ac.occ.soins, ap.occ.soins, `${ac.soins} soins dont ${ac.soins90} de 90 min`)}
           ${occCard('Soins nocturnes', ac.occ.nuits, ap.occ.nuits, `${ac.nuits} nuit${ac.nuits > 1 ? 's' : ''} sur ${ac.joursOuverts * ac.nEsp}`)}
           <div class="card fort"><div class="lbl">Occupation moyenne</div><div class="big serif">${pct(ac.occ.moyenne)}</div><div class="cmp">avant ${pct(ap.occ.moyenne)}</div></div>
-          ${card('Soins vendus sur place', nb(ac.ajouts + ac.echanges), `${ac.ajouts} ajouté${ac.ajouts > 1 ? 's' : ''} · ${ac.echanges} échangé${ac.echanges > 1 ? 's' : ''} contre une station · ${esc(money(ac.montantVentes))}<br>${ecartAk(ac.ajouts + ac.echanges, ap.ajouts + ap.echanges, nb)}`)}
+          ${card('Soins achetés en plus', nb(ac.ajouts), `valeur ${esc(money(ac.valAjouts))} avant taxes<br>${ecartAk(ac.ajouts, ap.ajouts, nb)}`)}
+          ${card('Soins échangés contre une station', nb(ac.echanges), `valeur ${esc(money(ac.valEchanges))} avant taxes (supplément payé)<br>${ecartAk(ac.echanges, ap.echanges, nb)}`)}
         </div>
         <h3 class="serif">Déjà réservé · 30 prochains jours</h3>
         <p class="sub">Du ${esc(courte(L.addDays(auj, 1)))} au ${esc(courte(L.addDays(auj, 30)))} : réservations en ligne, au téléphone et sur place.</p>
@@ -1289,7 +1291,7 @@ function createApp(db) {
     const cap = capacites();
     const jours = Array.from({ length: 30 }, (_, i) => L.addDays(debut, i));
     const ouverts = joursOuvertsDe(jours);
-    const so = db.prepare(`SELECT date, type, duree, vente FROM soins WHERE statut = 'confirme' AND date >= ? AND date <= ?`).all(jours[0], jours[29]);
+    const so = db.prepare(`SELECT date, type, duree, vente, supplement FROM soins WHERE statut = 'confirme' AND date >= ? AND date <= ?`).all(jours[0], jours[29]);
     const court = (ty) => (/cr[aâ]nio/i.test(ty) ? 'Crânio' : /perf/i.test(ty) ? 'Neuro Performance' : /neuro/i.test(ty) ? 'Neuro Régulation' : ty);
     const noms = []; for (const ty of ['Crânio', 'Neuro Régulation', 'Neuro Performance']) for (const du of [45, 90]) noms.push([ty, du]);
     const t = {}; const charge = {};
@@ -1302,7 +1304,8 @@ function createApp(db) {
       <div class="kpis"><div class="kpi"><span class="lbl">Soins réservés</span><b>${so.length}</b><span class="kpi-e">${n90} de 90 min · ${n45} de 45 min</span></div>
         <div class="kpi"><span class="lbl">Capacité</span><b>${ouverts.length} jours</b><span class="kpi-e">${cap.c90} soins de 90 min ou ${cap.c45} de 45 min par jour</span></div>
         <div class="kpi"><span class="lbl">Taux d’occupation</span><b>${ouverts.length ? pctTxt(totalCharge / ouverts.length) : '—'}</b></div>
-        <div class="kpi"><span class="lbl">Vendus sur place</span><b>${so.filter((x) => x.vente).length}</b><span class="kpi-e">${so.filter((x) => x.vente === 'ajout').length} ajoutés · ${so.filter((x) => x.vente === 'echange').length} échangés contre une station</span></div></div>
+        ${(() => { const v = (k) => so.filter((x) => x.vente === k); const $ = (l) => Math.round(l.reduce((t, x) => t + (Number(x.supplement) || 0), 0)).toLocaleString('fr-CA') + ' $'; return `<div class="kpi"><span class="lbl">Achetés en plus</span><b>${v('ajout').length}</b><span class="kpi-e">valeur ${$(v('ajout'))} avant taxes</span></div>
+        <div class="kpi"><span class="lbl">Échangés contre une station</span><b>${v('echange').length}</b><span class="kpi-e">valeur ${$(v('echange'))} avant taxes (supplément)</span></div>`; })()}</div>
       ${grille({ jours, ouverts, lignes, piedLabel: 'Occupation', pied: (d) => { const c = charge[d] || 0; const n = Object.values(t).reduce((s, x) => s + (x[d] || 0), 0); return `${n}<br><span class="muted">${pctTxt(c)}</span>`; } })}
       <form method="post" action="/equipe/capacites" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><input type="hidden" name="retour" value="/equipe/soins?du=${debut}">
         <div><label style="margin-top:0">Capacité : soins de 90 min par jour</label><input type="number" name="c90" min="1" max="30" value="${cap.c90}" style="width:110px"></div>
