@@ -2,6 +2,7 @@
 'use strict';
 const L = require('./logic');
 const R = require('./repas');
+const { settings } = require('./db');
 
 const GPS = 'https://www.google.com/maps/search/?api=1&query=45.2863395%2C-72.4907833';
 const CDN = 'https://cdn.shopify.com/s/files/1/0705/4894/7114/files/';
@@ -11,6 +12,9 @@ const VARIABLES = {
   date_depart: 'Lendemain (départ du soin nocturne)', heure: 'Heure d’arrivée ou bloc', parcours: 'Parcours', etat: 'État choisi',
   espace: 'Espace du soin nocturne', personnes: 'Nombre de personnes', repas: 'Repas choisis', soins: 'Soins de bio-optimisation', gps: 'Lien Google Maps',
   stationnement: 'Où se stationner, avec le plan (hiver ou été selon la date de la visite)',
+  ajouts: 'Ce que la cliente a ajouté : soin nocturne avec petit-déjeuner et départ, soins de bio-optimisation, montant à régler sur place (vide s’il n’y a rien)',
+  'bonifier:debut': 'Début du texte « Envie de bonifier » : il disparaît quand la cliente a déjà ajouté un soin nocturne ou un soin de bio-optimisation',
+  'bonifier:fin': 'Fin du texte « Envie de bonifier »',
 };
 
 // V8 (Val, 22 déc. 2026) : le plan du stationnement va dans chaque confirmation, en image dans le courriel (pas en pièce jointe).
@@ -48,6 +52,10 @@ const APPORTER = `## À apporter
 **Petit conseil :** privilégie des vêtements doux et confortables.`;
 const SOINS = `## Envie de bonifier ton expérience ?
 Tu aimerais ajouter un soin de bio-optimisation à ta journée ? Bien plus qu’un massage : un soin qui parle au système nerveux. Réponds simplement à ce courriel ou appelle-nous au 450 324-0369, et nous vérifierons les disponibilités.`;
+// V8.4 (Val, 25 déc. 2026) : « Envie de bonifier » ne s'affiche plus quand la cliente a déjà ajouté un soin nocturne ou un soin
+const BONIFIER = `{{bonifier:debut}}
+${SOINS}
+{{bonifier:fin}}`;
 const ARRIVEE = `## Pour venir
 **Espace Ankhora :** 150, chemin Foster, Lac-Brome
 
@@ -76,9 +84,11 @@ Quelle joie de t’accueillir pour ton parcours **${titre}**. Un moment pour toi
 - **Personnes :** {{personnes}}
 - **Commande :** {{commande}}
 ${extra || ''}
+{{ajouts}}
+
 ${APPORTER}
 
-${SOINS}
+${BONIFIER}
 
 ${ARRIVEE}
 
@@ -95,7 +105,7 @@ Quelle joie de savoir que tu as choisi de t’offrir ce moment, pour ton corps, 
 - **État :** {{etat}}
 - **Jour 1 :** {{date}}, arrivée à l’Espace Ankhora quelques minutes avant 9 h. Parcours de 9 h à 16 h.
 - **Soin nocturne :** {{espace}}, le soir du jour 1, à partir de 16 h
-- **Jour 2 :** {{date_depart}}, petit-déjeuner entre 8 h et 9 h, départ au plus tard à 11 h
+- **Jour 2 :** {{date_depart}}, petit-déjeuner inclus entre 8 h et 9 h, départ au plus tard à 11 h
 - **Personnes :** {{personnes}}
 - **Commande :** {{commande}}
 
@@ -107,6 +117,8 @@ Le dîner est servi au pavillon Ankhora entre 12 h et 13 h. **Allergies ou intol
 ## Ton soin nocturne d’intégration
 Ton parcours comprend un soin nocturne dans l’espace **{{espace}}**, un environnement fréquentiel pensé pour le repos et l’intégration : le corps poursuit pendant la nuit ce qu’il a reçu le jour.
 
+{{ajouts}}
+
 ## À apporter
 - Deux grandes serviettes
 - Une bouteille d’eau
@@ -117,7 +129,7 @@ Ton parcours comprend un soin nocturne dans l’espace **{{espace}}**, un enviro
 
 **Petit conseil :** privilégie des vêtements doux et confortables.
 
-${SOINS}
+${BONIFIER}
 
 ${ARRIVEE}
 
@@ -247,6 +259,31 @@ function init(db) {
     }
     db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_stationnement_v8', '1')").run();
   }
+  // V8.4 : une seule fois, sur les confirmations déjà enregistrées, sans effacer les textes de Val :
+  // le bloc « Envie de bonifier » est entouré de ses repères, {{ajouts}} s'ajoute avant « À apporter », et le petit-déjeuner du jour 2 est dit inclus.
+  if (!db.prepare("SELECT 1 FROM reglages WHERE cle = 'courriels_ajouts_v84'").get()) {
+    for (const k of Object.keys(DEFAUTS)) {
+      const m = modele(db, k);
+      if (m) db.prepare('UPDATE courriels SET corps = ? WHERE cle = ?').run(migrerV84(m.corps), k);
+    }
+    db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_ajouts_v84', '1')").run();
+  }
+}
+function migrerV84(corps) {
+  let c = String(corps);
+  if (!c.includes('{{bonifier:debut}}')) {
+    const i = c.indexOf('## Envie de bonifier');
+    if (i >= 0) {
+      const j = c.indexOf('\n## ', i + 3);
+      const fin = j >= 0 ? j : c.length;
+      c = `${c.slice(0, i)}{{bonifier:debut}}\n${c.slice(i, fin).replace(/\s+$/, '')}\n{{bonifier:fin}}${j >= 0 ? '\n\n' : ''}${c.slice(fin).replace(/^\s+/, '')}`;
+    }
+  }
+  if (!/\{\{\s*ajouts\s*\}\}/.test(c)) {
+    const i = ['## À apporter', '## Pour venir', '## Où te stationner', '## Changer ta date', '## Au plaisir'].map((t) => c.indexOf(t)).find((x) => x >= 0);
+    c = i != null && i >= 0 ? `${c.slice(0, i)}{{ajouts}}\n\n${c.slice(i)}` : `${c}\n\n{{ajouts}}`;
+  }
+  return c.replace('petit-déjeuner entre 8 h et 9 h', 'petit-déjeuner inclus entre 8 h et 9 h');
 }
 function liste(db) { const o = [...Object.keys(DEFAUTS), ...Object.keys(SPECIAUX)]; return db.prepare('SELECT * FROM courriels').all().sort((a, b) => o.indexOf(a.cle) - o.indexOf(b.cle)); }
 function modele(db, cle) { return db.prepare('SELECT * FROM courriels WHERE cle = ?').get(cle); }
@@ -272,10 +309,37 @@ function valeurs(db, id) {
   const r = db.prepare(`SELECT r.*, p.nom produit_nom, e.nom espace_nom FROM reservations r JOIN produits p ON p.handle = r.produit
     LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.id = ?`).get(id);
   if (!r) return null;
-  const repas = R.deReservation(db, id).map((x) => `${R.MOMENTS.find((m) => m.k === x.moment).nom} : ${x.choix}${x.quantite > 1 ? ' × ' + x.quantite : ''}`);
-  const soins = db.prepare(`SELECT type, duree, heure FROM soins WHERE reservation_id = ? AND statut = 'confirme'`).all(id).map((s) => `${s.type} ${s.duree} min${s.heure ? ' à ' + s.heure : ''}`);
+  const cle = clePour(r);
+  const nocturneTpl = ['immersion', 'vip', 'nuit'].includes(cle);
+  const items = R.deReservation(db, id);
+  const texteDej = R.texteDejeuner(db);
+  const qte = (x) => (x.quantite > 1 ? ' × ' + x.quantite : '');
+  // V8.4 : le petit-déjeuner n'est plus un « choix » : il va avec la nuit (le lendemain matin), jamais sous le dîner d'une journée
+  const dej = items.find((x) => x.moment === 'dejeuner');
+  const lignesDej = dej ? `Petit-déjeuner du lendemain, inclus, entre 8 h et 9 h${texteDej ? ' : ' + texteDej : ''}${qte(dej)}` : null;
+  const repas = items.filter((x) => x.moment !== 'dejeuner').map((x) => `${R.MOMENTS.find((m) => m.k === x.moment).nom} : ${x.choix}${qte(x)}`);
+  if (nocturneTpl && lignesDej) repas.push(lignesDej);
+  const lesSoins = db.prepare(`SELECT type, duree, heure FROM soins WHERE reservation_id = ? AND statut = 'confirme'`).all(id);
+  const soins = lesSoins.map((s) => `${s.type} ${s.duree} min${s.heure ? ' à ' + s.heure : ''}`);
+  const prodNuit = Boolean((db.prepare('SELECT nuit FROM produits WHERE handle = ?').get(r.produit) || {}).nuit);
+  const nuitAjoutee = Boolean(r.espace_nom) && !prodNuit;
+  const depart = String(settings(db).heure_depart_immersion || '11 h').replace(/(\d)h/, '$1 h');
+  const aRegler = /^À régler sur place/.test(r.note || '') ? String(r.note).replace(/^À régler sur place\s*:\s*/, '') : '';
+  /** {{ajouts}} : ce que le modèle ne dit pas déjà (s'il contient {{espace}}, la nuit y est déjà ; s'il contient {{soins}}, les soins y sont déjà) */
+  const ajoutsPour = (corps) => {
+    const a = (k) => new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`).test(corps || '');
+    const parts = [];
+    if (r.espace_nom && !a('espace') && !nocturneTpl) parts.push(`## Ton soin nocturne d’intégration
+Ton soin nocturne se vit dans l’espace **${r.espace_nom}**, le soir du ${L.longDate(r.date)}, à partir de 16 h. Pendant ce repos d’intégration, le corps poursuit ce qu’il a reçu le jour.
+- **Petit-déjeuner inclus :** le lendemain, ${L.longDate(L.addDays(r.date, 1))}, entre 8 h et 9 h${texteDej ? ` (${texteDej})` : ''}
+- **Départ :** au plus tard à ${depart}`);
+    if (lesSoins.length && !a('soins')) parts.push(`## ${lesSoins.length > 1 ? 'Tes soins' : 'Ton soin'} de bio-optimisation
+${lesSoins.map((s) => `- ${s.type} · ${s.duree} min${s.heure ? ' à ' + s.heure : ''}`).join('\n')}`);
+    if (aRegler) parts.push(`**À régler sur place :** ${aRegler}`);
+    return parts.join('\n\n');
+  };
   return {
-    r, cle: clePour(r),
+    r, cle, ajoutsPour, bonifie: lesSoins.length > 0 || nuitAjoutee,
     v: {
       prenom: String(r.nom).split(' ')[0], nom: r.nom, commande: r.commande || '—', date: L.longDate(r.date), date_depart: L.longDate(L.addDays(r.date, 1)),
       heure: r.plage || '9 h', parcours: r.produit_nom, etat: r.etat || 'à choisir avec l’équipe', espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
@@ -283,6 +347,11 @@ function valeurs(db, id) {
       stationnement: stationnementPour(r.date),
     },
   };
+}
+/** Les repères {{bonifier:debut}} … {{bonifier:fin}} : le texte entre les deux part seulement si rien n'a été ajouté */
+function bonifier(corps, bonifie) {
+  const c = String(corps);
+  return bonifie ? c.replace(/\{\{bonifier:debut\}\}[\s\S]*?\{\{bonifier:fin\}\}\n*/g, '') : c.replace(/\{\{bonifier:(debut|fin)\}\}\n?/g, '');
 }
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -329,21 +398,22 @@ function composer(db, id, cleForcee, brouillon) {
   if (!x) return null;
   const m = brouillon || modele(db, cleForcee || x.cle);
   const sujet = remplir(m.sujet, x.v);
-  return { cle: cleForcee || x.cle, actif: Boolean(m.actif), sujet, html: page(sujet, enHtml(remplir(m.corps, x.v))), courriel: x.r.courriel, nom: x.r.nom };
+  const corps = remplir(bonifier(m.corps, x.bonifie), { ...x.v, ajouts: x.ajoutsPour(m.corps) });
+  return { cle: cleForcee || x.cle, actif: Boolean(m.actif), sujet, html: page(sujet, enHtml(corps)), courriel: x.r.courriel, nom: x.r.nom };
 }
 
 const EXEMPLE = {
   prenom: 'Julie', nom: 'Julie Exemple', commande: 'AK1001', date: 'samedi 9 janvier 2027', date_depart: 'dimanche 10 janvier 2027', heure: '10 h',
   parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
   achat: '- Parcours Exploration · Recharge & Vitalité', lien_espace: 'https://reservations.ankhora.care/mon-espace', lien_reserver: 'https://reservations.ankhora.care/reserver',
-  stationnement: stationnementPour('2027-01-09'),
+  stationnement: stationnementPour('2027-01-09'), ajouts: '',
   code: 'JULIEX7K', lien_partage: 'https://reservations.ankhora.care/a/JULIEX7K', lien_portail: 'https://reservations.ankhora.care/ambassadeur/portail', lien: 'https://reservations.ankhora.care/',
 };
 /** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */
 function apercu(cle, m) {
   const v = { ...EXEMPLE, heure: cle === 'exploration' ? 'AM · 9 h à 12 h' : cle === 'decouverte' ? '10 h' : '9 h', parcours: (DEFAUTS[cle] || {}).nom || 'Parcours' };
   const sujet = remplir(m.sujet, v);
-  return document(sujet, page(sujet, enHtml(remplir(m.corps, v))));
+  return document(sujet, page(sujet, enHtml(remplir(bonifier(m.corps, false), v))));
 }
 
-module.exports = { saison, fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
+module.exports = { migrerV84, bonifier, saison, fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };

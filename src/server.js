@@ -422,7 +422,7 @@ function createApp(db) {
     return out;
   }
 
-  function pageCommande(t, cmd, msg, confirme) {
+  function pageCommande(t, cmd, msg, confirme, recap) {
     const lignes = lignesReservables(cmd);
     const items = lignes.map((x) => `
       <div class="card cl-item"><div class="cl-item__img" style="background-image:url('${photoEtat(x.etat, x.p.nuit || x.nuit ? 'terrasse' : 'bienetre')}')"></div><div>
@@ -443,6 +443,7 @@ function createApp(db) {
       : { img: photoEtat((lignes[0] || {}).etat), eyebrow: `Commande ${esc(cmd.name)}`, title: `Bonjour ${prenom}`, sub: 'Voici votre parcours. Il ne reste qu’à choisir votre journée.' };
     return page(confirme ? 'C’est confirmé' : 'Votre parcours', `
       ${msg ? `<p class="ok">${msg}</p>` : ''}
+      ${recap || ''}
       ${items || `<p class="card">Cette commande ne contient pas de parcours à réserver en ligne. Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p>`}
       ${confirme ? `<div class="card"><p class="lbl">Avant votre visite</p><p>Vous recevrez un rappel quelques jours avant votre venue. Pour déplacer votre date, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelez-nous au <a href="tel:+14503240369">${PHONE}</a>, au moins 72 heures à l’avance.</p></div>` : ''}
       <p class="muted" style="margin-top:18px">Tous vos forfaits et vos visites, au même endroit : <a href="/mon-espace">Mon espace</a>.</p>`,
@@ -483,7 +484,7 @@ function createApp(db) {
     return page('Choisir ma date', `
       <p class="muted">Touchez une journée disponible. Les journées grisées sont fermées ou complètes.</p>
       ${x.l.echeance ? `<p>Votre parcours se réserve pour une visite au plus tard le <b>${esc(L.longDate(x.l.echeance))}</b>.</p>` : ''}
-      ${x.p.nuit || x.nuit ? `<p>Votre soin nocturne d’intégration commence le soir du jour choisi. Le départ se fait le lendemain à ${esc(settings(db).heure_depart_immersion)}.</p>` : ''}
+      ${x.p.nuit || x.nuit ? `<p>Votre soin nocturne d’intégration commence le soir du jour choisi. Le petit-déjeuner du lendemain est inclus, et le départ se fait le lendemain à ${esc(settings(db).heure_depart_immersion)}.</p>` : ''}
       ${err ? `<p class="err">${esc(err)}</p>` : ''}
       <form method="post" action="/reserver/confirmer"><input type="hidden" name="t" value="${t}"><input type="hidden" name="l" value="${x.i}">
       ${choixPersonnes(x, persChoisi)}
@@ -503,6 +504,23 @@ function createApp(db) {
       <div class="cl-etats" style="margin-top:10px">${pl.map((q) => q.reste >= np
         ? `<label class="cl-etat"><input type="radio" name="plage" value="${esc(q.nom)}" required${f.plage === q.nom ? ' checked' : ''}> ${esc(q.nom)}</label>`
         : `<label class="cl-etat" style="opacity:.45"><input type="radio" disabled> ${esc(q.nom)} · complet</label>`).join('')}</div></div>`;
+  }
+  // V8.4 (Val, 25 déc. 2026) : partout où une cliente voit ou choisit un soin nocturne, on dit que le petit-déjeuner du lendemain est inclus
+  function dejInclus() {
+    const t = R.texteDejeuner(db);
+    return `Le petit-déjeuner du lendemain est inclus, servi entre 8 h et 9 h${t ? ` : ${esc(t)}` : ''}.`;
+  }
+  /** V8.4 : tout ce que la cliente a réservé, sur la page de confirmation */
+  function recapReservation(id) {
+    const r = db.prepare('SELECT r.*, e.nom espace_nom FROM reservations r LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.id = ?').get(id);
+    if (!r) return '';
+    const li = [];
+    if (r.plage) li.push(`Arrivée : ${esc(r.plage)}`);
+    for (const x of R.deReservation(db, id).filter((y) => y.moment !== 'dejeuner')) li.push(`${esc(nomMoment(x.moment))} : ${esc(x.choix)}${x.quantite > 1 ? ' × ' + x.quantite : ''}`);
+    if (r.espace_nom) li.push(`Soin nocturne d’intégration · ${esc(r.espace_nom)}, le soir de votre visite. ${dejInclus()} Départ le lendemain au plus tard à ${esc(settings(db).heure_depart_immersion)}.`);
+    for (const so of db.prepare("SELECT type, duree FROM soins WHERE reservation_id = ? AND statut = 'confirme'").all(id)) li.push(`Soin de bio-optimisation · ${esc(so.type)} · ${so.duree} min`);
+    if (/^À régler sur place/.test(r.note || '')) li.push(`<b>${esc(r.note)}</b>`);
+    return li.length ? `<div class="card"><p class="lbl">Votre réservation</p><ul style="margin:6px 0 0;padding-left:20px">${li.map((x) => `<li style="margin:4px 0">${x}</li>`).join('')}</ul></div>` : '';
   }
   function pageRepasClient(t, x, date, err, etat, f = {}) {
     const menu = R.menu(db); const rp = repasPour(x); const pr = prixRepas();
@@ -526,7 +544,7 @@ function createApp(db) {
       ${np > 1 ? `<p class="ok">Réservation pour <b>${np} personnes</b>.</p>` : ''}
       ${plagesHtml(x, date, f, np)}
       ${inclus ? `<div class="card"><p class="lbl">Inclus dans votre parcours</p><h3>Que souhaitez-vous manger ?</h3>${inclus}
-        ${rp.inclus.includes('dejeuner') ? '<p class="muted" style="margin-top:14px">Le petit-déjeuner du lendemain est inclus.</p>' : ''}</div>` : ''}
+        ${rp.inclus.includes('dejeuner') ? `<p class="muted" style="margin-top:14px">${dejInclus()}</p>` : ''}</div>` : ''}
       ${sus ? `<div class="card"><p class="lbl">Repas · en sus</p><h3>Voulez-vous manger sur place ?</h3>
         <p class="muted">Le repas n’est pas inclus dans votre forfait. Voici vos choix, en sus.</p>${sus}</div>` : ''}
       <div class="card"><p class="lbl">En option · soin de bio-optimisation</p><h3>Ajouter un soin à votre journée ?</h3>
@@ -534,7 +552,8 @@ function createApp(db) {
         ${soins}${choixSoin('soin', 'Premier soin')}${choixSoin('soin2', 'Deuxième soin (facultatif)')}</div>
       ${peutNuit ? `<div class="card"><p class="lbl">En option · soin nocturne d’intégration</p><h3>Prolonger l’expérience jusqu’au lendemain ?</h3>
         <p>Le repos d’intégration fait partie du soin : vous restez le soir de votre visite, et le départ se fait le lendemain à ${esc(settings(db).heure_depart_immersion)}.</p>
-        <div class="cl-etats" style="margin-top:10px">${radio('nuit_ajout', '', 'Non merci', !f.nuit_ajout)}${libres.map((e) => radio('nuit_ajout', e.nom, `${esc(e.nom)} · ${argent(NUITS_PRIX[e.nom])}`, f.nuit_ajout === e.nom)).join('')}</div>
+        <p><b>${dejInclus()}</b></p>
+        <div class="cl-etats" style="margin-top:10px">${radio('nuit_ajout', '', 'Non merci', !f.nuit_ajout)}${libres.map((e) => radio('nuit_ajout', e.nom, `${esc(e.nom)} · ${argent(NUITS_PRIX[e.nom])}, petit-déjeuner inclus`, f.nuit_ajout === e.nom)).join('')}</div>
         ${libres.length ? '' : '<p class="muted">Tous les espaces sont déjà réservés cette nuit-là.</p>'}</div>` : ''}
       <p class="muted">Les ajouts se règlent sur place, à votre arrivée.</p>
       <button class="btn">Confirmer ma réservation</button></form>
@@ -1454,7 +1473,7 @@ function createApp(db) {
         v.stations ? `<li><span>Stations</span><div class="jst">${v.stations.map((x) => `<i>${esc(x)}</i>`).join('')}</div></li>` : v.surPlace ? '<li><span>Stations</span><div>choisies sur place</div></li>' : '',
         r.espace_nom ? `<li><span>Soin nocturne</span><div>${esc(r.espace_nom)} · départ le lendemain à ${esc(s.heure_depart_immersion)}</div></li>` : '',
         r.plage ? `<li><span>Moment</span><div>${esc(r.plage)}</div></li>` : '',
-        repas.length ? `<li><span>Repas</span><div>${repas.map((x) => `${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}`).join('<br>')}</div></li>` : '',
+        repas.length ? `<li><span>Repas</span><div>${repas.map((x) => (x.moment === 'dejeuner' ? `Petit-déjeuner du lendemain, inclus${x.quantite > 1 ? ' ×' + x.quantite : ''}` : `${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}`)).join('<br>')}</div></li>` : '',
         `<li id="soins-${r.id}"><span>Soins</span><div>${sos.length ? sos.map((so) => ligneSoinFiche(so, thJ, date)).join('') : '<span class="muted">Aucun soin réservé.</span>'}
           ${formAjoutSoin(date, 'journee', [], thJ, `<input type="hidden" name="reservation_id" value="${r.id}">`, { client: r.nom, cle: 'f' + r.id, bouton: '+ Ajouter un soin pour ' + String(r.nom).split(' ')[0] })}</div></li>`,
         achat ? `<li><span>Achat</span><div>${esc(achat)}</div></li>` : '',
@@ -1851,11 +1870,11 @@ ${selPlage('')}
 
   function champsRepas(items = []) {
     const menu = R.menu(db);
-    return `<h3 style="margin-top:22px">Repas</h3><p class="muted">Le petit-déjeuner est servi le lendemain matin.</p><div class="row2">${R.MOMENTS.map((m) => {
+    return `<h3 style="margin-top:22px">Repas</h3><p class="muted">Le petit-déjeuner est servi le lendemain matin, inclus avec le soin nocturne${R.texteDejeuner(db) ? ` : ${esc(R.texteDejeuner(db))}` : ''}.</p><div class="row2">${R.MOMENTS.map((m) => {
       const mine = items.filter((i) => i.moment === m.k);
       return [0, 1].map((n) => {
         const it = mine[n] || {};
-        const choix = [R.A_CHOISIR, ...(menu[m.k] || [])];
+        const choix = m.k === 'dejeuner' ? ['Petit-déjeuner'] : [R.A_CHOISIR, ...(menu[m.k] || [])]; // V8.4 : le petit-déjeuner n'a pas de choix
         if (it.choix && !choix.includes(it.choix)) choix.push(it.choix);
         return `<div><label>${m.nom}${n ? ' (autre choix)' : ''}</label><div style="display:flex;gap:8px">
           <select name="repas_${m.k}_${n}"><option value="">Aucun</option>${choix.map((c) => `<option ${c === it.choix ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -2217,7 +2236,11 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
     const prenom = esc(String(d.nom || '').split(' ')[0] || 'à vous');
     const actifs = d.achats.filter((a) => a.genre !== 'carte' && a.statut !== 'annule');
     const liv = d.living ? contenuLiving() : null;
-    const visite = (v, futur) => `<div class="esp-v"><div><b>${esc(L.longDate(v.date))}</b><br><span class="muted">${esc(v.produit_nom || 'Visite')}${v.etat ? ' · ' + esc(v.etat) : ''}${v.personnes > 1 ? ` · ${v.personnes} personnes` : ''}${v.plage ? ' · ' + esc(v.plage) : ''}${v.statut === 'annulee' ? ' · annulée' : v.statut === 'absent' ? ' · absence' : ''}</span></div>
+    const nomsEsp = Object.fromEntries(L.espaces(db, true).map((e) => [e.id, e.nom]));
+    // V8.4 : la cliente voit aussi son soin nocturne (avec le petit-déjeuner inclus) et ses soins de bio-optimisation
+    const ajoutsVisite = (v) => [v.espace_id && nomsEsp[v.espace_id] ? `Soin nocturne · ${esc(nomsEsp[v.espace_id])}, petit-déjeuner du lendemain inclus` : null,
+      ...d.soins.filter((s) => s.reservation_id === v.id && s.statut === 'confirme').map((s) => `Soin · ${esc(s.type)} ${s.duree} min`)].filter(Boolean);
+    const visite = (v, futur) => `<div class="esp-v"><div><b>${esc(L.longDate(v.date))}</b><br><span class="muted">${esc(v.produit_nom || 'Visite')}${v.etat ? ' · ' + esc(v.etat) : ''}${v.personnes > 1 ? ` · ${v.personnes} personnes` : ''}${v.plage ? ' · ' + esc(v.plage) : ''}${v.statut === 'annulee' ? ' · annulée' : v.statut === 'absent' ? ' · absence' : ''}</span>${ajoutsVisite(v).length ? `<br><span class="muted">${ajoutsVisite(v).join(' · ')}</span>` : ''}</div>
       ${futur ? (reportable(v) ? `<form method="post" action="/mon-espace/reporter" onsubmit="return confirm('Libérer cette date pour en choisir une autre ?')"><input type="hidden" name="id" value="${v.id}"><button class="btn btn--line btn--sm">Reporter</button></form>`
         : '<span class="esp-pol">Moins de 72 h : appelez-nous pour la reporter</span>') : ''}</div>`;
     return page('Mon espace', `${CSS_ESP}${msg ? `<p class="ok">${msg}</p>` : ''}
@@ -2661,13 +2684,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         });
         if (!r.ok) return send(res, 409, ex.nuit ? pageRepasClient(f.t, x, f.date, r.raison, etat, { ...f, nuit_ajout: '' }) : pageDate(f.t, x, r.raison, etat, np));
         const items = choix.flatMap((m) => Array.from({ length: np }, (_, k) => ({ moment: m, choix: f[`repas_${m}_${k}`] }))).concat(ex.repas);
-        if (rp.inclus.includes('dejeuner') || ex.nuit) items.push({ moment: 'dejeuner', choix: (menu.dejeuner || ['Petit-déjeuner'])[0], quantite: np });
+        // V8.4 : le petit-déjeuner n'est pas un choix (sa description vit dans Réglages › Menu) : on l'inscrit toujours sous le nom « Petit-déjeuner »
+        if (rp.inclus.includes('dejeuner') || ex.nuit) items.push({ moment: 'dejeuner', choix: 'Petit-déjeuner', quantite: np });
         R.remplacer(db, r.id, items);
         if (!S.reprendreEnAttente(db, r.id, { ligne_id: x.l.id })) for (const so of x.soins) S.ajouter(db, { reservation_id: r.id, date: f.date, type: so.type, duree: so.duree, client: cmd.nom, commande: cmd.name, ligne_id: x.l.id });
         for (const so of ex.soins) S.ajouter(db, { reservation_id: r.id, date: f.date, type: so.type, duree: so.duree, client: cmd.nom, commande: cmd.name, ligne_id: x.l.id, note: `Ajouté en ligne · à régler sur place (${argent(so.prix)})` });
         A.nouvelleReservation(db, r.id);
         A.confirmationClient(db, r.id).catch(() => {});
-        return send(res, 200, pageCommande(f.t, cmd, `C’est réservé pour le <b>${esc(L.longDate(f.date))}</b>${np > 1 ? `, pour <b>${np} personnes</b>` : ''}.${ex.lignes.length ? `<br>Vos ajouts, à régler sur place : ${ex.lignes.map(esc).join(' · ')} (total ${argent(ex.total)} avant taxes).` : ''}`, true));
+        return send(res, 200, pageCommande(f.t, cmd, `C’est réservé pour le <b>${esc(L.longDate(f.date))}</b>${np > 1 ? `, pour <b>${np} personnes</b>` : ''}.`, true, recapReservation(r.id)));
       }
 
       // V6.2 : Mon espace des clientes

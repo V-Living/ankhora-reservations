@@ -24,6 +24,14 @@ function init(db) {
 function menu(db) {
   return settings(db).menu;
 }
+// V8.4 (Val, 25 déc. 2026) : le petit-déjeuner n'est pas un choix. Les lignes de Réglages › Menu › Petit-déjeuner forment sa description.
+// Une ligne qui finit par « : » se joint à la suivante par une espace, les autres par une virgule.
+function texteDejeuner(db) {
+  const l = ((menu(db) || {}).dejeuner || []).map((x) => String(x).trim()).filter(Boolean);
+  let t = '';
+  l.forEach((x, i) => { t += i === 0 ? x : (/:\s*$/.test(t) ? ' ' : ', ') + x; });
+  return t === 'Petit-déjeuner' ? '' : t;
+}
 
 // Le petit-déjeuner est servi le lendemain matin (après la nuit)
 function dateService(date, moment) {
@@ -99,4 +107,4 @@ function commandesPoke(db, depuis) {
   return out.map((c) => ({ ...c, lignes: totaux(db, c.du, c.au, 'Poké%') }));
 }
 
-module.exports = { MOMENTS, A_CHOISIR, init, menu, deReservation, remplacer, depuisFormulaire, recap, totaux, commandesPoke, dateService };
+module.exports = { MOMENTS, A_CHOISIR, init, menu, texteDejeuner, deReservation, remplacer, depuisFormulaire, recap, totaux, commandesPoke, dateService };
