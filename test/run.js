@@ -517,8 +517,10 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   html = await (await post('/reserver/confirmer', { t: tz, l: '0', date: dz })).text();
   assert.ok(html.includes('Voici vos choix, en sus') && html.includes('Dîner · 25\u00a0$'), 'repas en sus offert');
   assert.ok(html.includes('Neurosensoriel Régulation') && html.includes('Crânio-sensoriel · 90 min · 245\u00a0$') && html.includes('La Vibrante · 265\u00a0$'), 'soins et soin nocturne offerts');
-  html = await (await post('/reserver/confirmer', { t: tz, l: '0', date: dz, repas_ok: '1', sus_diner: 'Poké saumon', sus_souper: 'Tofu bourguignon', soin: 'Crânio-sensoriel|45', soin2: 'Neurosensoriel Performance|45', nuit_ajout: 'La Vibrante' })).text();
-  assert.ok(html.includes('C’est réservé') && html.includes('total 585\u00a0$'), 'ajouts confirmés (souper avec la nuit)');
+  assert.ok(html.includes('La Vibrante · 265\u00a0$</label>') && !html.includes('petit-déjeuner inclus') && html.includes('Le petit-déjeuner du lendemain ?') && html.includes('17\u00a0$ par personne, si vous ajoutez un soin nocturne'), 'V8.5 : le soin nocturne ne promet pas le petit-déjeuner, offert à 17 $');
+  html = await (await post('/reserver/confirmer', { t: tz, l: '0', date: dz, repas_ok: '1', sus_diner: 'Poké saumon', sus_souper: 'Tofu bourguignon', soin: 'Crânio-sensoriel|45', soin2: 'Neurosensoriel Performance|45', nuit_ajout: 'La Vibrante', sus_dejeuner: 'oui' })).text();
+  assert.ok(html.includes('C’est réservé') && html.includes('total 602\u00a0$') && html.includes('Petit-déjeuner du lendemain 17\u00a0$'), 'ajouts confirmés (souper et petit-déjeuner avec la nuit)');
+  assert.ok(html.includes('Votre réservation') && html.includes('Soin nocturne d’intégration · La Vibrante') && html.includes('Petit-déjeuner du lendemain, entre 8 h et 9 h</li>') && html.includes('Crânio-sensoriel · 45 min'), 'V8.4 : la page de confirmation montre tout ce qui est réservé (V8.5 : le petit-déjeuner payé, sans « inclus »)');
   const rz = db2.prepare("SELECT r.note, e.nom espace FROM reservations r LEFT JOIN espaces e ON e.id = r.espace_id WHERE commande = 'CL2113'").get();
   assert.strictEqual(rz.espace, 'La Vibrante'); assert.ok(rz.note.includes('À régler sur place'));
   assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM soins WHERE commande = 'CL2113'").get().n, 2, 'deux soins');
@@ -527,7 +529,13 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   r = await fetch(`${base}/reserver?commande=CL2475&courriel=sab@x.ca`, { redirect: 'manual' });
   const tAn = new URL(r.headers.get('location'), base).searchParams.get('t');
   html = await (await post('/reserver/confirmer', { t: tAn, l: '0', date: dz })).text();
-  assert.ok(html.includes('Inclus dans votre parcours') && !html.includes('en sus'), 'Ancrage : dîner inclus');
+  assert.ok(html.includes('Inclus dans votre parcours') && !html.includes('Repas · en sus'), 'Ancrage : dîner inclus');
+  // V8.5 (Val, 25 déc. 2026) : un soin nocturne ajouté sans le petit-déjeuner n'en compte aucun pour la cuisine
+  const repasAn = (html.match(/name="repas_diner_0"[\s\S]*?<option>([^<]+)<\/option>/) || [])[1];
+  html = await (await post('/reserver/confirmer', { t: tAn, l: '0', date: dz, repas_ok: '1', repas_diner_0: repasAn, nuit_ajout: 'La Connectée' })).text();
+  assert.ok(html.includes('C’est réservé'), 'Ancrage + soin nocturne réservé');
+  const idAn = db2.prepare("SELECT id FROM reservations WHERE commande = 'CL2475'").get().id;
+  assert.ok(!db2.prepare('SELECT moment FROM repas WHERE reservation_id = ?').all(idAn).some((x) => x.moment === 'dejeuner'), 'pas de petit-déjeuner d’office avec un soin nocturne ajouté');
   const pd = AC.produitPour(db2, 'Essentiel 1 dodo', true, true).produit;
   assert.strictEqual(L.produit(db2, pd).nuit, 1, '1 dodo = soin nocturne');
 
@@ -863,6 +871,50 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       r = await fetch(base + '/img/stationnement-hiver.jpg');
       assert.strictEqual(r.status, 200, 'image du plan servie');
       db2.prepare('UPDATE reservations SET statut = ? WHERE id = ?').run('annulee', idh);
+    }
+    // V8.4 (Val, 25 déc. 2026) : le courriel dit tout ce que la cliente a ajouté, le petit-déjeuner va avec la nuit, « Envie de bonifier » disparaît
+    {
+      const C = require('../src/courriels'); const R4 = require('../src/repas'); const S4 = require('../src/soins');
+      const menu0 = settings(db2).menu;
+      setSetting(db2, 'menu', { ...menu0, dejeuner: ['Petit-déjeuner Ankhora incluant :', 'Gruau aux petits fruits', 'Œufs brouillés', 'Café ou tisane'] });
+      assert.strictEqual(R4.texteDejeuner(db2), 'Petit-déjeuner Ankhora incluant : Gruau aux petits fruits, Œufs brouillés, Café ou tisane');
+      const d4 = '2027-02-15';
+      const r4 = L.reserver(db2, { date: d4, produit: 'ankhora-signature', etat: 'Clarté mentale', espaceNom: 'La Connectée', nuit: true, nom: 'Noël Essai', courriel: 'val@carbonliving.care', commande: 'KDO-ESSAI', source: 'client', horsCapacite: true,
+        note: 'À régler sur place : Soin Crânio-sensoriel 45 min 140\u00a0$ · Soin nocturne La Connectée 215\u00a0$ (total 355\u00a0$ avant taxes)' });
+      assert.ok(r4.ok, 'réservation Signature avec nuit');
+      R4.remplacer(db2, r4.id, [{ moment: 'diner', choix: 'Soupe thaï au poulet' }, { moment: 'dejeuner', choix: 'Petit-déjeuner' }]);
+      S4.ajouter(db2, { reservation_id: r4.id, date: d4, type: 'Crânio-sensoriel', duree: 45, client: 'Noël Essai', commande: 'KDO-ESSAI' });
+      const c4 = C.composer(db2, r4.id, 'signature');
+      const texte = c4.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      assert.ok(texte.includes('Dîner : Soupe thaï au poulet'), 'le dîner');
+      assert.ok(!/Petit-déjeuner : Petit-déjeuner/.test(texte) && !texte.includes('Petit-déjeuner Ankhora incluant : </'), 'plus de « Petit-déjeuner : » vide sous le dîner');
+      assert.ok(!/\bnuit(ée)?s?\b|hébergement/i.test(texte.split('Envie')[0].split('Ton soin nocturne d’intégration')[1] || 'x') && texte.includes('Ton soin nocturne se vit') && texte.includes('La Connectée') && texte.includes('Petit-déjeuner : le lendemain') && !texte.includes('Petit-déjeuner inclus') && texte.includes('Gruau aux petits fruits') && texte.includes('au plus tard à 11 h'), 'le soin nocturne, le petit-déjeuner pris en sus (jamais « inclus ») et le départ');
+      R4.remplacer(db2, r4.id, [{ moment: 'diner', choix: 'Soupe thaï au poulet' }]);
+      const sansDej = C.composer(db2, r4.id, 'signature').html.replace(/<[^>]+>/g, ' ');
+      assert.ok(!/Petit-déjeuner/.test(sansDej), 'V8.5 : sans petit-déjeuner pris, le courriel n’en parle pas');
+      assert.ok(texte.includes('Crânio-sensoriel · 45 min'), 'le soin de bio-optimisation');
+      assert.ok(texte.includes('À régler sur place') && texte.includes('total 355'), 'le montant à régler sur place');
+      assert.ok(!texte.includes('Envie de bonifier') && !c4.html.includes('{{'), 'pas d’« Envie de bonifier » quand c’est déjà bonifié, aucun {{…}} oublié');
+      // Sans ajout : « Envie de bonifier » reste, et rien d'autre ne paraît
+      const r5 = L.reserver(db2, { date: d4, produit: 'ankhora-signature', etat: 'Clarté mentale', nom: 'Simple Essai', source: 'equipe', horsCapacite: true });
+      const c5 = C.composer(db2, r5.id, 'signature');
+      assert.ok(c5.html.includes('Envie de bonifier') && !c5.html.includes('Ton soin nocturne') && !c5.html.includes('{{'), 'sans ajout : on invite à bonifier');
+      // Immersion : le petit-déjeuner est dans « Tes repas », avec sa description, et le jour 2 le dit inclus
+      const r6 = L.reserver(db2, { date: '2027-02-16', produit: 'ankhora-immersion', etat: 'Clarté mentale', nom: 'Nuit Essai', source: 'equipe', horsCapacite: true });
+      R4.remplacer(db2, r6.id, [{ moment: 'dejeuner', choix: 'Petit-déjeuner' }]);
+      const t6 = C.composer(db2, r6.id).html.replace(/<[^>]+>/g, ' ');
+      assert.ok(t6.includes('Petit-déjeuner du lendemain, inclus') && t6.includes('petit-déjeuner inclus entre 8 h et 9 h') && !C.modele(db2, 'nuit').corps.includes('petit-déjeuner inclus') && !t6.includes('Ton soin nocturne se vit'), 'Immersion : petit-déjeuner inclus, pas de doublon de la nuit');
+      // Les modèles déjà enregistrés : le texte de Val est gardé, seulement entouré de ses repères
+      const ancien = '## Ta réservation\n- x\n\n## À apporter\n- y\n\n## Envie de bonifier ton expérience ?\nMon texte à moi.\n\n## Pour venir\nz\n\nJour 2 : petit-déjeuner entre 8 h et 9 h';
+      const m1 = C.migrerV84(ancien);
+      assert.ok(m1.includes('{{bonifier:debut}}\n## Envie de bonifier ton expérience ?\nMon texte à moi.\n{{bonifier:fin}}') && m1.indexOf('{{ajouts}}') < m1.indexOf('## À apporter') && m1.includes('petit-déjeuner inclus entre'), 'migration');
+      assert.strictEqual(C.migrerV84(m1), m1, 'migration sans effet la deuxième fois');
+      for (const k of Object.keys(C.DEFAUTS)) { const b = C.modele(db2, k).corps; assert.ok(b.includes('{{ajouts}}') && b.includes('{{bonifier:debut}}'), 'modèle enregistré à jour : ' + k); }
+      // Le formulaire de l'équipe : le petit-déjeuner n'est pas un choix
+      const j4 = await (await fetch(`${base}/equipe/modifier?id=${r4.id}`, { headers: { cookie } })).text();
+      assert.ok(!j4.includes('<option >Gruau aux petits fruits</option>') && j4.includes('Il est inclus dans l’Immersion'), 'formulaire : petit-déjeuner sans faux choix');
+      for (const id of [r4.id, r5.id, r6.id]) db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE id = ?").run(id);
+      setSetting(db2, 'menu', menu0);
     }
     // V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») : un style d'impression pour toutes les pages de l'équipe
     {
