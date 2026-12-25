@@ -952,7 +952,7 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       const c4 = C.composer(db2, r4.id);
       const t4c = c4.html.replace(/<[^>]+>/g, ' ');
       assert.strictEqual(c4.cle, 'journee');
-      assert.ok(t4c.includes('Tes 4 saisons') && t4c.includes('déjà composée par l’équipe') && t4c.includes('Ton soin nocturne se vit') && !t4c.includes('Petit-déjeuner') && t4c.includes('Envie de bonifier') && !c4.html.includes('{{'), 'courriel de la promo');
+      assert.ok(t4c.includes('Tes 4 saisons') && t4c.includes('Ta journée est déjà composée par l’équipe Ankhora') && !/État\s*:/.test(t4c) && t4c.includes('Ton soin nocturne se vit') && !t4c.includes('Petit-déjeuner') && t4c.includes('Envie de bonifier') && !c4.html.includes('{{'), 'courriel de la promo');
       assert.ok(!t4c.includes('Signature'), 'le courriel dit le nom de la promo, pas Signature');
       const j4 = await (await fetch(`${base}/equipe?date=${d4}`, { headers: { cookie } })).text();
       assert.ok(j4.includes('4 stations déjà choisies par Ankhora'), 'Journée : stations préchoisies');
@@ -985,6 +985,69 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       const num2 = new URL((await post('/equipe/parcours/ajouter', { nom: 'Deux Essai', courriel: 'deux@exemple.com', parcours: 'signature' }, { cookie })).headers.get('location'), base).searchParams.get('num');
       assert.strictEqual(Number(num2.slice(2)), Number(num.slice(2)) + 1, 'numéros qui se suivent');
       db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id = 'gid-4s'").run();
+    }
+    // V8.7 : le courriel « Après l'achat » donne aussi le bouton « Réserver ma journée » (numéro + courriel, sans compte)
+    {
+      const C = require('../src/courriels'); const E7 = require('../src/envois');
+      const m = C.modele(db2, 'apres_achat').corps;
+      assert.strictEqual((m.match(/\{\{lien_reserver\}\}/g) || []).length, 1, 'bouton Réserver ma journée, une seule fois');
+      assert.ok(m.indexOf('lien_reserver') < m.indexOf('Vous préférez'), 'placé avant « Vous préférez qu’on s’en occupe »');
+      const texteVal = 'Bonjour {{prenom}},\n\nMon texte à moi.\n\n[bouton: Ouvrir Mon espace]({{lien_espace}})\n\nMerci !';
+      const m7 = C.migrerV87(texteVal);
+      assert.ok(m7.includes('Mon texte à moi.') && m7.includes('Merci !') && m7.includes('{{lien_reserver}}') && C.migrerV87(m7) === m7, 'texte de Val gardé, ajout une seule fois');
+      const sp = db2.prepare("SELECT numero FROM achats WHERE numero LIKE 'SP%' ORDER BY id LIMIT 1").get().numero;
+      const b7 = E7.brouillon(db2, C, 'apres_achat', sp, 'Essai');
+      assert.ok(b7.corps.includes(sp) && /\[bouton: Réserver ma journée\]\(https?:\/\/[^)]+\/reserver\)/.test(b7.corps), 'le brouillon donne le numéro SP et le lien Réserver ma journée');
+      const valDeja = 'Bonjour {{prenom}},\n\n[bouton: Réserver ma journée]({{lien_reserver}})\n\nVous préférez qu’on s’en occupe ?';
+      assert.strictEqual(C.migrerV87(valDeja), valDeja, 'bouton déjà ajouté par Val : rien n’est ajouté');
+      const ec = await (await fetch(`${base}/equipe/courriels/modifier?cle=apres_achat`, { headers: { cookie } })).text();
+      assert.ok(ec.includes('{{lien_reserver}}'), 'la variable est dans la liste de l’onglet Courriels');
+    }
+    // V8.7 (Val, 25 déc. 2026) : après la date limite, les journées ni vécues ni réservées deviennent un rabais au prorata (4 saisons : 25 % par journée),
+    // sur un parcours à prix régulier seulement ; le surplus est gardé pour un autre parcours
+    {
+      const SH = require('../src/shopify');
+      const res = (ligne, date, personnes = 1) => db2.prepare("INSERT INTO reservations (date, produit, nom, ligne_id, personnes, source, statut) VALUES (?, 'ankhora-signature', 'Essai Rabais', ?, ?, 'equipe', 'confirmee')").run(date, ligne, personnes);
+      AC.enregistrer(db2, { cle: 'ankhora:gid-ech', ligne_id: 'gid-ech', source: 'ankhora', numero: 'AK1097', nom: 'Rabais Essai', courriel: 'val@carbonliving.care', libelle: 'Tes 4 saisons bien-être chez Ankhora', produit: 'ankhora-signature', handle: 'ankhora-signature', quantite: 4, montant: 1700, date_achat: '2025-12-26', echeance: '2026-12-01' });
+      res('gid-ech', '2026-03-15'); // vécue
+      res('gid-ech', L.addDays(L.today(), 40)); // réservée mais pas encore vécue : compte comme utilisée
+      let cmd = AC.trouver(db2, 'AK1097', 'val@carbonliving.care');
+      assert.ok(cmd.echu && cmd.credit === 850, '2 journées sur 4 qui restent = 850 $ : ' + cmd.credit);
+      AC.enregistrer(db2, { cle: 'ankhora:gid-duo', ligne_id: 'gid-duo', source: 'ankhora', numero: 'AK1096', nom: 'Duo Rabais', courriel: 'duorabais@exemple.com', libelle: 'Ta journée Cocooning & biohacking à Ankhora · 2 personnes', produit: 'ankhora-signature', handle: 'ankhora-signature', quantite: 2, montant: 687, date_achat: '2025-12-26', echeance: '2026-03-31' });
+      res('gid-duo', '2026-02-10', 1);
+      assert.strictEqual(AC.trouver(db2, 'AK1096', 'duorabais@exemple.com').credit, 343.5, 'duo dont une seule personne est venue : la moitié');
+      let rr = await post('/reserver', { commande: 'AK1096', courriel: 'duorabais@exemple.com' }, { 'x-forwarded-for': '10.8.7.1' });
+      assert.ok((await rr.text()).includes('343,50 $'), 'la cliente voit le montant de son rabais');
+      let h = await (await fetch(`${base}/equipe/achats?q=AK1097`, { headers: { cookie } })).text();
+      assert.ok(h.includes('Rabais disponible : <b>850,00 $</b> (2 journées sur 4)'), 'Base de données : rabais disponible');
+      h = await (await fetch(`${base}/equipe/parcours`, { headers: { cookie } })).text();
+      assert.ok(h.includes('Appliquer un rabais') && h.includes('action="/equipe/parcours/rabais"'), 'formulaire dans Parcours');
+      SH.prixPublics.test = (hd) => (hd === 'ankhora-signature' ? [{ titre: 'Optimisation & Performance', prix: 567 }] : null);
+      h = await (await fetch(`${base}/equipe/parcours/rabais?numero=AK1097&ident=val@carbonliving.care&parcours=signature`, { headers: { cookie } })).text();
+      assert.ok(h.includes('rabais disponible : 850 $') && h.includes('Optimisation &amp; Performance · 567 $ → <b>0 $ à payer</b> (il lui restera 283 $ de rabais)'), 'calcul affiché');
+      h = await (await fetch(`${base}/equipe/parcours/rabais?numero=AK1097&ident=val@carbonliving.care&parcours=saisons`, { headers: { cookie } })).text();
+      assert.ok(h.includes('Choisissez un parcours à prix régulier'), 'jamais sur une promo');
+      h = await (await fetch(`${base}/equipe/parcours/rabais?numero=AK1099&ident=saisons@exemple.com&parcours=signature`, { headers: { cookie } })).text();
+      assert.ok(h.includes('encore valide'), 'un achat encore valide se réserve, pas de rabais');
+      rr = await post('/equipe/parcours/rabais', { numero: 'AK1097', ident: 'val@carbonliving.care', parcours: 'signature', choix: '0', prix_site: JSON.stringify([{ titre: 'Optimisation & Performance', prix: 567 }]) }, { cookie });
+      assert.strictEqual(rr.status, 303);
+      const loc = new URL(rr.headers.get('location'), base);
+      assert.ok(/Rabais de 567 \$ appliqué/.test(loc.searchParams.get('ok')) && /Rien à payer/.test(loc.searchParams.get('ok')) && /Il lui reste 283 \$/.test(loc.searchParams.get('ok')), loc.searchParams.get('ok'));
+      const sp7 = db2.prepare('SELECT * FROM achats WHERE numero = ?').get(loc.searchParams.get('num'));
+      assert.deepStrictEqual([sp7.produit, sp7.variante, sp7.etat, sp7.quantite, sp7.montant, sp7.courriel], ['ankhora-signature', 'Optimisation & Performance', 'Optimisation & Performance', 1, 567, 'val@carbonliving.care'], 'parcours SP créé');
+      assert.strictEqual(db2.prepare("SELECT statut FROM achats WHERE numero = 'AK1097'").get().statut, 'rabais', 'achat d’origine converti en rabais');
+      cmd = AC.trouver(db2, 'AK1097', 'val@carbonliving.care');
+      assert.strictEqual(cmd.credit, 283, 'le surplus est gardé');
+      // Prix du site introuvable : l'équipe écrit le prix ; il reste à payer la différence
+      h = await (await fetch(`${base}/equipe/parcours/rabais?numero=AK1097&ident=val@carbonliving.care&parcours=exploration`, { headers: { cookie } })).text();
+      assert.ok(h.includes('Le prix du site n’a pas pu être lu') && h.includes('Déjà appliqué'), 'prix à écrire');
+      rr = await post('/equipe/parcours/rabais', { numero: 'AK1097', ident: 'val@carbonliving.care', parcours: 'exploration', prix: '300', etat: 'Calme & Régulation' }, { cookie });
+      assert.ok(/Encaissez 17 \$ à la caisse/.test(new URL(rr.headers.get('location'), base).searchParams.get('ok')), 'à payer : 300 − 283 = 17 $');
+      assert.strictEqual(AC.trouver(db2, 'AK1097', 'val@carbonliving.care').credit, 0, 'rabais utilisé au complet');
+      rr = await post('/equipe/parcours/rabais', { numero: 'AK1097', ident: 'val@carbonliving.care', parcours: 'exploration', prix: '300' }, { cookie });
+      assert.strictEqual(rr.status, 400, 'plus de rabais');
+      SH.prixPublics.test = null;
+      db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id IN ('gid-ech', 'gid-duo')").run();
     }
     // V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») : un style d'impression pour toutes les pages de l'équipe
     {
