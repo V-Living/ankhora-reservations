@@ -916,6 +916,76 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       for (const id of [r4.id, r5.id, r6.id]) db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE id = ?").run(id);
       setSetting(db2, 'menu', menu0);
     }
+    // V8.6 (Boxing Day 2026) : les promos se réservent ; un parcours vendu hors Shopify reçoit un numéro SP
+    {
+      let h6; const SH = require('../src/shopify'); const C = require('../src/courriels'); const E6 = require('../src/envois');
+      assert.strictEqual(SH.handleDuTitre('Ta journée Cocooning & biohacking à Ankhora'), 'ankhora-signature');
+      assert.strictEqual(SH.handleDuTitre('Tes 4 saisons bien-être chez Ankhora'), 'ankhora-signature');
+      assert.strictEqual(SH.promoDuTitre('Ta journée Cocooning & biohacking à Ankhora', '2 personnes').parAchat, 2, '2 personnes = 2 places');
+      assert.strictEqual(SH.promoDuTitre('Tes 4 saisons bien-être chez Ankhora', 'Default Title').parAchat, 4, '4 journées');
+      // Achats déjà synchronisés avant la V8.6 (produit vide) : corrigés au démarrage
+      AC.enregistrer(db2, { cle: 'ankhora:gid-4s', ligne_id: 'gid-4s', source: 'ankhora', numero: 'AK1099', nom: 'Quatre Saisons', courriel: 'saisons@exemple.com', libelle: 'Tes 4 saisons bien-être chez Ankhora', produit: null, handle: null, variante: 'Default Title', quantite: 1, montant: 1700, date_achat: '2026-12-26' });
+      AC.enregistrer(db2, { cle: 'ankhora:gid-coc', ligne_id: 'gid-coc', source: 'ankhora', numero: 'AK1098', nom: 'Duo Cocon', courriel: 'duo@exemple.com', libelle: 'Ta journée Cocooning & biohacking à Ankhora · 2 personnes', produit: null, handle: null, variante: '2 personnes', quantite: 1, montant: 687, date_achat: '2026-12-26' });
+      assert.strictEqual(AC.corrigerPromos(db2), 2);
+      const a4 = db2.prepare("SELECT * FROM achats WHERE numero = 'AK1099'").get();
+      assert.deepStrictEqual([a4.produit, a4.quantite, a4.echeance], ['ankhora-signature', 4, '2027-12-31'], '4 saisons : 4 journées jusqu’au 31 déc. 2027');
+      const ac = db2.prepare("SELECT * FROM achats WHERE numero = 'AK1098'").get();
+      assert.deepStrictEqual([ac.quantite, ac.echeance], [2, '2027-03-31'], 'Cocooning duo : 2 places jusqu’au 31 mars 2027');
+      assert.strictEqual(AC.corrigerPromos(db2), 0, 'une seule fois');
+      assert.ok(!/× 4/.test(E6.valeurs(db2, 'AK1099').v.achat), 'Après l’achat : pas de « × 4 »');
+      // La cliente des 4 saisons réserve : aucun état à choisir, une personne, son soin nocturne offert, petit-déjeuner seulement en option
+      const ip = { 'x-forwarded-for': '10.8.6.1' };
+      r = await post('/reserver', { commande: 'AK1099', courriel: 'saisons@exemple.com' }, ip);
+      assert.strictEqual(r.status, 303);
+      const t4 = new URL(r.headers.get('location'), base).searchParams.get('t');
+      h6 = await (await fetch(`${base}/reserver/date?t=${t4}&l=0`)).text();
+      assert.ok(!h6.includes('Comment voulez-vous vous sentir') && !h6.includes('Pour combien de personnes') && h6.includes('soin nocturne'), 'date : ni état ni nombre de personnes, le soin nocturne est annoncé');
+      const d4 = [...h6.matchAll(/name="date" value="(\d{4}-\d{2}-\d{2})"/g)][2][1];
+      h6 = await (await post('/reserver/confirmer', { t: t4, l: '0', date: d4 })).text();
+      assert.ok(h6.includes('Le petit-déjeuner du lendemain ?') && h6.includes('17\u00a0$') && !h6.includes('Prolonger l’expérience'), 'options : petit-déjeuner en option, pas d’ajout de soin nocturne (déjà offert)');
+      const diner = (h6.match(/name="repas_diner_0"[\s\S]*?<option>([^<]+)<\/option>/) || [])[1];
+      h6 = await (await post('/reserver/confirmer', { t: t4, l: '0', date: d4, repas_ok: '1', repas_diner_0: diner })).text();
+      assert.ok(h6.includes('C’est réservé') && h6.includes('Soin nocturne d’intégration'), 'réservé avec son soin nocturne');
+      const r4 = db2.prepare("SELECT * FROM reservations WHERE ligne_id = 'gid-4s'").get();
+      assert.ok(r4.espace_id && !r4.etat && r4.personnes === 1, 'un espace, pas d’état, une personne');
+      assert.ok(!db2.prepare('SELECT 1 FROM repas WHERE reservation_id = ? AND moment = ?').get(r4.id, 'dejeuner'), 'pas de petit-déjeuner d’office');
+      const c4 = C.composer(db2, r4.id);
+      const t4c = c4.html.replace(/<[^>]+>/g, ' ');
+      assert.strictEqual(c4.cle, 'journee');
+      assert.ok(t4c.includes('Tes 4 saisons') && t4c.includes('déjà composée par l’équipe') && t4c.includes('Ton soin nocturne se vit') && !t4c.includes('Petit-déjeuner') && t4c.includes('Envie de bonifier') && !c4.html.includes('{{'), 'courriel de la promo');
+      assert.ok(!t4c.includes('Signature'), 'le courriel dit le nom de la promo, pas Signature');
+      const j4 = await (await fetch(`${base}/equipe?date=${d4}`, { headers: { cookie } })).text();
+      assert.ok(j4.includes('4 stations déjà choisies par Ankhora'), 'Journée : stations préchoisies');
+      h6 = await (await fetch(`${base}/reserver/commande?t=${t4}`)).text();
+      assert.ok(/Choisir ma date \(3 à réserver\)/.test(h6), 'il reste 3 journées');
+      // Le duo Cocooning : jusqu'à 2 personnes la même journée
+      r = await post('/reserver', { commande: 'AK1098', courriel: 'duo@exemple.com' }, ip);
+      const tc = new URL(r.headers.get('location'), base).searchParams.get('t');
+      h6 = await (await fetch(`${base}/reserver/date?t=${tc}&l=0`)).text();
+      assert.ok(h6.includes('2 personnes, la même journée') && !h6.includes('Comment voulez-vous vous sentir'), 'duo : 2 places, sans état');
+      // Parcours vendu hors Shopify (onglet Parcours)
+      h6 = await (await fetch(`${base}/equipe/parcours`, { headers: { cookie } })).text();
+      assert.ok(h6.includes('Ajouter un parcours') && h6.includes('Tes 4 saisons bien-être chez Ankhora'), 'formulaire au bas de Parcours');
+      const ventes0 = db2.prepare('SELECT COUNT(*) n FROM ventes').get().n;
+      r = await post('/equipe/parcours/ajouter', { nom: 'Carole Essai', courriel: 'val@carbonliving.care', telephone: '', parcours: 'saisons', quantite: '1', date_achat: '2026-12-23', montant: '1700', paiement: 'Square' }, { cookie });
+      assert.strictEqual(r.status, 303);
+      const num = new URL(r.headers.get('location'), base).searchParams.get('num');
+      assert.ok(/^SP\d{4}$/.test(num), 'numéro SP : ' + num);
+      const asp = db2.prepare('SELECT * FROM achats WHERE numero = ?').get(num);
+      assert.deepStrictEqual([asp.source, asp.produit, asp.quantite, asp.montant, asp.echeance], ['equipe', 'ankhora-signature', 4, 1700, '2027-12-31']);
+      assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM ventes').get().n, ventes0, 'aucune vente ajoutée : Square la compte déjà');
+      h6 = await (await fetch(base + r.headers.get('location'), { headers: { cookie } })).text();
+      assert.ok(h6.includes(num) && h6.includes('Préparer son courriel « Après l’achat »'), 'le numéro et le lien vers le courriel');
+      const bro = E6.brouillon(db2, C, 'apres_achat', num, 'Carole Essai');
+      assert.ok(bro.corps.includes(num) && bro.corps.includes('Tes 4 saisons'), 'le courriel Après l’achat donne le numéro SP');
+      r = await post('/reserver', { commande: num, courriel: 'val@carbonliving.care' }, { 'x-forwarded-for': '10.8.6.2' });
+      assert.strictEqual(r.status, 303, 'la cliente réserve avec son numéro SP et son courriel');
+      r = await post('/equipe/parcours/ajouter', { nom: 'Sans Courriel', parcours: 'signature' }, { cookie });
+      assert.strictEqual(r.status, 400, 'le courriel est demandé');
+      const num2 = new URL((await post('/equipe/parcours/ajouter', { nom: 'Deux Essai', courriel: 'deux@exemple.com', parcours: 'signature' }, { cookie })).headers.get('location'), base).searchParams.get('num');
+      assert.strictEqual(Number(num2.slice(2)), Number(num.slice(2)) + 1, 'numéros qui se suivent');
+      db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id = 'gid-4s'").run();
+    }
     // V7.1 (Val, 21 déc. 2026 : « pas capable de faire printer le PDF de tout le rapport ») : un style d'impression pour toutes les pages de l'équipe
     {
       const PR = require('../src/views').CSS_IMPRESSION;
