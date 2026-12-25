@@ -30,7 +30,8 @@ function valeurs(db, numero) {
     c,
     v: {
       prenom: prenom && !prenom.includes('@') ? prenom : '', commande: numero,
-      achat: c.rows.map((r) => `- ${r.libelle || r.produit || 'Achat'}${r.quantite > 1 ? ' × ' + r.quantite : ''}`).join('\n'),
+      // V8.6 : une promo (4 saisons, 2 personnes) compte déjà ses journées dans son nom : pas de « × 4 »
+      achat: c.rows.map((r) => `- ${r.libelle || r.produit || 'Achat'}${r.quantite > 1 && !require('./shopify').promoDuTitre(r.libelle, r.variante) ? ' × ' + r.quantite : ''}`).join('\n'),
       lien_espace: `${BASE()}/mon-espace`, lien_reserver: `${BASE()}/reserver`,
     },
   };

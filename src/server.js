@@ -43,6 +43,7 @@ function createApp(db) {
   V.init(db);
   RP.init(db);
   C.init(db);
+  try { AC.corrigerPromos(db); } catch (e) { console.error('Promos :', e.message); } // V8.6
   A.utiliserDb(db);
   INV.init(db);
   ST.init(db);
@@ -361,10 +362,15 @@ function createApp(db) {
       const faitesTxt = resv.map((r) => (r.personnes > 1 ? `${L.longDate(r.date)} · ${r.personnes} personnes` : L.longDate(r.date)));
       const parts = l.variante === 'Default Title' ? [] : l.variante.split(' / ');
       const seul = l.handle === ADDONS.soin;
-      const ajoutNuit = n === 0 && nuit && !p.nuit;
-      const espace = p.nuit ? parts[1] || null : ajoutNuit && nuit !== 'Le premier libre' ? nuit : null;
+      // V8.6 : promos du Boxing Day. 4 saisons : 4 journées pour une seule personne, chacune avec son soin nocturne offert.
+      const promo = shopify.promoDuTitre(l.titre, l.variante);
+      if (promo && promo.fois > 1) l.perso = true;
+      if (promo && !l.echeance) l.echeance = promo.echeance;
+      const nuitPromo = Boolean(promo && promo.nuit && !p.nuit);
+      const ajoutNuit = (n === 0 && nuit && !p.nuit) || nuitPromo;
+      const espace = p.nuit ? parts[1] || null : ajoutNuit && !nuitPromo && nuit !== 'Le premier libre' ? nuit : null;
       return {
-        i, l, p, etat: seul ? null : ETATS_CLIENT.includes(parts[0]) ? parts[0] : null, aChoisir: !seul && PARCOURS_AVEC_ETAT.includes(p.handle) && !ETATS_CLIENT.includes(parts[0]), espace, nuit: Boolean(ajoutNuit), faites, faitesTxt, reste: Math.max(0, l.quantite - places),
+        i, l, p, etat: seul ? null : ETATS_CLIENT.includes(parts[0]) ? parts[0] : null, aChoisir: !seul && !promo && PARCOURS_AVEC_ETAT.includes(p.handle) && !ETATS_CLIENT.includes(parts[0]), promo, espace, nuit: Boolean(ajoutNuit), faites, faitesTxt, reste: Math.max(0, l.quantite - places),
         soins: seul ? [S.depuisVariante(l.variante)].filter(Boolean) : n === 0 ? soins : [],
       };
     });
@@ -1294,7 +1300,57 @@ function createApp(db) {
       <a class="btn btn--line btn--sm" href="${base}?du=${L.addDays(debut, 30)}">30 jours →</a></div>`;
   function joursOuvertsDe(jours) { const s = settings(db); return jours.filter((d) => s.jours_ouverts.includes(L.weekday(d)) && !L.jour(db, d).bloque); }
 
-  function pageParcours(duParam, msg) {
+  // V8.6 (Val, 25 déc. 2026) : un parcours vendu hors Shopify (Square, comptant…) reçoit un numéro SP#### qui se réserve en ligne avec le courriel,
+  // comme une commande ankhora.care. La série SP n'existe pas dans Shopify : aucune collision avec les numéros AK.
+  // Le montant reste une note : la vente est déjà comptée par Square dans les Indicateurs.
+  const VENTES_SUR_PLACE = [
+    { k: 'decouverte', nom: 'Parcours Découverte', handle: 'ankhora-decouverte' },
+    { k: 'exploration', nom: 'Parcours Exploration', handle: 'ankhora-exploration' },
+    { k: 'signature', nom: 'Parcours Signature', handle: 'ankhora-signature' },
+    { k: 'immersion', nom: 'Parcours Immersion', handle: 'ankhora-immersion' },
+    { k: 'cocooning1', nom: 'Ta journée Cocooning & biohacking à Ankhora · 1 personne', handle: 'ankhora-signature' },
+    { k: 'cocooning2', nom: 'Ta journée Cocooning & biohacking à Ankhora · 2 personnes', handle: 'ankhora-signature' },
+    { k: 'saisons', nom: 'Tes 4 saisons bien-être chez Ankhora', handle: 'ankhora-signature' },
+  ];
+  function prochainNumeroSurPlace() {
+    const n = db.prepare("SELECT numero FROM achats WHERE numero LIKE 'SP%'").all().map((r) => Number(String(r.numero).slice(2)) || 0);
+    return 'SP' + (Math.max(1000, ...n) + 1);
+  }
+  function ajouterVenteSurPlace(f, qui) {
+    const v = VENTES_SUR_PLACE.find((x) => x.k === f.parcours);
+    const nom = String(f.nom || '').trim(); const courriel = String(f.courriel || '').trim().toLowerCase(); const tel = String(f.telephone || '').trim();
+    if (!v) throw new Error('Choisissez le parcours acheté.');
+    if (!nom) throw new Error('Écrivez le nom de la cliente.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(courriel)) throw new Error('Écrivez le courriel de la cliente : c’est avec lui qu’elle réserve en ligne.');
+    const qte = Math.min(20, Math.max(1, Math.round(Number(f.quantite) || 1)));
+    const promo = shopify.promoDuTitre(v.nom);
+    const numero = prochainNumeroSurPlace();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(f.date_achat || '') ? f.date_achat : L.today();
+    AC.enregistrer(db, {
+      cle: `equipe:${numero}`, source: 'equipe', numero, nom, courriel, telephone: tel, libelle: v.nom, produit: v.handle, handle: v.handle, variante: 'Default Title',
+      quantite: qte * (promo ? promo.parAchat : 1), montant: f.montant, date_achat: date, echeance: (promo && promo.echeance) || (/^\d{4}-\d{2}-\d{2}$/.test(f.echeance || '') ? f.echeance : null),
+      note: [`Vendu hors Shopify${f.paiement ? ' (' + String(f.paiement).slice(0, 40) + ')' : ''}${qui ? ', ajouté par ' + qui : ''}`, String(f.note || '').trim()].filter(Boolean).join(' · ').slice(0, 300),
+    });
+    return { numero, k: CL.cle({ courriel, telephone: tel, nom }) };
+  }
+  function formVenteSurPlace(f = {}, err) {
+    return `<form method="post" action="/equipe/parcours/ajouter" class="card" id="ajouter-parcours"><p class="lbl">Vente hors Shopify</p><h2 style="margin-top:4px">Ajouter un parcours</h2>
+      <p class="muted">Pour un parcours payé à la caisse (Square, comptant…). Le tableau lui donne un numéro SP. La cliente réserve ensuite en ligne avec ce numéro et son courriel, ou dans Mon espace.</p>
+      ${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <div class="row2"><div><label>Nom de la cliente</label><input name="nom" required value="${esc(f.nom || '')}"></div>
+        <div><label>Courriel</label><input name="courriel" type="email" required value="${esc(f.courriel || '')}"></div>
+        <div><label>Téléphone</label><input name="telephone" value="${esc(f.telephone || '')}"></div>
+        <div><label>Parcours acheté</label><select name="parcours" required><option value="">Choisissez…</option>${VENTES_SUR_PLACE.map((v) => `<option value="${v.k}"${f.parcours === v.k ? ' selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></div>
+        <div><label>Combien</label><input name="quantite" type="number" min="1" max="20" value="${esc(f.quantite || 1)}"></div>
+        <div><label>Date de l’achat</label><input name="date_achat" type="date" value="${esc(f.date_achat || L.today())}"></div>
+        <div><label>Montant payé avant taxes</label><input name="montant" inputmode="decimal" value="${esc(f.montant || '')}"></div>
+        <div><label>Payé par</label><input name="paiement" placeholder="Square, comptant…" value="${esc(f.paiement || '')}"></div>
+        <div><label>Date limite (facultatif)</label><input name="echeance" type="date" value="${esc(f.echeance || '')}"></div>
+        <div><label>Note</label><input name="note" value="${esc(f.note || '')}"></div></div>
+      <p class="muted">Le montant reste une note : la vente est déjà comptée par Square dans les Indicateurs. Les promos du Boxing Day gardent leur date limite (Cocooning : 31 mars 2027 ; 4 saisons : 31 décembre 2027).</p>
+      <button class="btn">Ajouter le parcours</button></form>`;
+  }
+  function pageParcours(duParam, msg, extra) {
     const cap = capacites();
     const debut = ISO.test(duParam || '') ? duParam : L.today();
     const jours = Array.from({ length: 30 }, (_, i) => L.addDays(debut, i));
@@ -1316,7 +1372,9 @@ function createApp(db) {
       <form method="post" action="/equipe/capacites" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><input type="hidden" name="retour" value="/equipe/parcours?du=${debut}">
         <div><label style="margin-top:0">Capacité : places par jour</label><input type="number" name="places" min="1" max="60" value="${cap.places}" style="width:110px"></div>
         <button class="btn btn--line" style="margin:0">Enregistrer la capacité</button>
-        <span class="muted">Sert au maximum de réservations en ligne et au taux d’occupation (aussi dans les Indicateurs).</span></form>`, { equipe: true });
+        <span class="muted">Sert au maximum de réservations en ligne et au taux d’occupation (aussi dans les Indicateurs).</span></form>
+      ${extra && extra.numero ? `<p class="ok">Numéro de la cliente : <b>${esc(extra.numero)}</b>. <a href="/equipe/clients/courriel?k=${encodeURIComponent(extra.k)}&numero=${encodeURIComponent(extra.numero)}&modele=apres_achat">Préparer son courriel « Après l’achat »</a> pour lui envoyer son numéro et le lien pour réserver.</p>` : ''}
+      ${formVenteSurPlace((extra && extra.f) || {}, extra && extra.err)}`, { equipe: true });
   }
 
   function grilleSoins(debut) {
@@ -1403,6 +1461,9 @@ function createApp(db) {
   };
   function visite(r, achat) {
     const h = r.produit;
+    // V8.6 (Val, 25 déc. 2026) : journées des promos (Cocooning, 4 saisons) : Ankhora a déjà choisi les 4 stations, la cliente n'en choisit aucune
+    const promo = achat && shopify.promoDuTitre(achat);
+    if (promo) return { type: VISITE.signature, titre: promo.nom, stations: null, promo: true };
     let prof = ST.PROFONDEUR[h] || null;
     // Ancien forfait ou achat mal reconnu : on cherche la profondeur dans le nom du produit et dans l'achat
     if (!prof) {
@@ -1480,7 +1541,7 @@ function createApp(db) {
       const repas = R.deReservation(db, r.id);
       const etatManque = ST.PROFONDEUR[r.produit] && !r.etat;
       const details = [
-        v.stations ? `<li><span>Stations</span><div class="jst">${v.stations.map((x) => `<i>${esc(x)}</i>`).join('')}</div></li>` : v.surPlace ? '<li><span>Stations</span><div>choisies sur place</div></li>' : '',
+        v.stations ? `<li><span>Stations</span><div class="jst">${v.stations.map((x) => `<i>${esc(x)}</i>`).join('')}</div></li>` : v.surPlace ? '<li><span>Stations</span><div>choisies sur place</div></li>' : v.promo ? '<li><span>Stations</span><div>4 stations déjà choisies par Ankhora pour la promo</div></li>' : '',
         r.espace_nom ? `<li><span>Soin nocturne</span><div>${esc(r.espace_nom)} · départ le lendemain à ${esc(s.heure_depart_immersion)}</div></li>` : '',
         r.plage ? `<li><span>Moment</span><div>${esc(r.plage)}</div></li>` : '',
         repas.length ? `<li><span>Repas</span><div>${repas.map((x) => (x.moment === 'dejeuner' ? `Petit-déjeuner du lendemain${dejInclusPour(r.produit) ? ', inclus' : ', en sus'}${x.quantite > 1 ? ' ×' + x.quantite : ''}` : `${esc(R.MOMENTS.find((m) => m.k === x.moment).nom)} : ${esc(x.choix)}${x.quantite > 1 ? ' ×' + x.quantite : ''}`)).join('<br>')}</div></li>` : '',
@@ -2639,7 +2700,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
             console.error(e); return send(res, 502, formCommande(`Nous n’arrivons pas à vérifier votre commande en ce moment. Réessayez, ou appelez-nous au ${PHONE}.`, f));
           }
         }
-        if (!cmd) return send(res, 404, formCommande('Nous ne trouvons pas cette commande avec ce courriel ou ce téléphone. Vérifiez le numéro (il commence par AK ou CL, ou par KDO pour un cadeau) et le courriel ou le téléphone donné lors de l’achat.', f));
+        if (!cmd) return send(res, 404, formCommande('Nous ne trouvons pas cette commande avec ce courriel ou ce téléphone. Vérifiez le numéro (il commence par AK ou CL, par KDO pour un cadeau, ou par SP pour un achat fait sur place) et le courriel ou le téléphone donné lors de l’achat.', f));
         if (cmd.carte) return send(res, 200, formCommande(`Ce numéro est une carte cadeau. Elle ne se réserve pas directement : elle s’applique en paiement sur le parcours de votre choix. Choisissez votre parcours sur ankhora.care ou appelez-nous au ${PHONE}, nous l’appliquerons pour vous.`, f));
         if (cmd.echu) return send(res, 200, formCommande(`La date limite pour réserver cette commande est passée.${cmd.credit ? ` Le montant payé (${cmd.credit.toFixed(2).replace('.', ',')} $)` : ' Le montant payé'} peut être appliqué en rabais sur un parcours à prix régulier (non cumulable avec une autre promotion). Appelez-nous au ${PHONE} pour en profiter.`, f));
         return redirect(res, '/reserver/commande?t=' + newToken(cmd));
@@ -2663,7 +2724,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (!x || x.reste < 1) return redirect(res, '/reserver/commande?t=' + f.t);
         const etat = x.etat || (ETATS_CLIENT.includes(f.etat) ? f.etat : null);
         const np = nbPers(x, f.personnes);
-        if (x.reste > 1 && !f.personnes) return send(res, 400, pageDate(f.t, x, 'Indiquez pour combien de personnes vous réservez cette date.', ETATS_CLIENT.includes(f.etat) ? f.etat : null));
+        if (x.reste > 1 && !x.l.perso && !f.personnes) return send(res, 400, pageDate(f.t, x, 'Indiquez pour combien de personnes vous réservez cette date.', ETATS_CLIENT.includes(f.etat) ? f.etat : null));
         if (x.aChoisir && !etat) return send(res, 400, pageDate(f.t, x, 'Choisissez l’état dans lequel vous voulez repartir.', null, np));
         if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || '')) return send(res, 400, pageDate(f.t, x, 'Choisissez une date.', etat, np));
         if (x.l.echeance && f.date > x.l.echeance) return send(res, 400, pageDate(f.t, x, `Choisissez une date au plus tard le ${L.longDate(x.l.echeance)}.`, etat, np));
@@ -3037,7 +3098,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/indicateurs/maj' && req.method === 'POST') { await synchroniser(); return redirect(res, '/equipe/indicateurs'); }
         if (p === '/equipe/calendrier') return send(res, 200, pageCalendrier(url.searchParams.get('du')));
         if (p === '/equipe/nocturnes') return send(res, 200, pageNocturnes(url.searchParams.get('du')));
-        if (p === '/equipe/parcours') return send(res, 200, pageParcours(url.searchParams.get('du'), url.searchParams.get('ok')));
+        if (p === '/equipe/parcours') return send(res, 200, pageParcours(url.searchParams.get('du'), url.searchParams.get('ok'), { numero: url.searchParams.get('num'), k: url.searchParams.get('k') }));
+        if (p === '/equipe/parcours/ajouter' && req.method === 'POST') {
+          const f = req._f || {};
+          try {
+            const a = ajouterVenteSurPlace(f, moi && moi.nom ? String(moi.nom).split(' ')[0] : null);
+            return redirect(res, `/equipe/parcours?ok=${encodeURIComponent(`Parcours ajouté pour ${f.nom}.`)}&num=${encodeURIComponent(a.numero)}&k=${encodeURIComponent(a.k)}#ajouter-parcours`);
+          } catch (e) { return send(res, 400, pageParcours(null, null, { f, err: e.message })); }
+        }
         if (p === '/equipe/capacites' && req.method === 'POST') {
           const f = req._f || {};
           const retour = /^\/equipe\/(parcours|soins)(\?du=\d{4}-\d{2}-\d{2})?$/.test(f.retour || '') ? f.retour : '/equipe/parcours';

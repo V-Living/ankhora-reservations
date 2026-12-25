@@ -81,6 +81,7 @@ function lireJournal(db, { qui = '', limite = 300 } = {}) {
 // Noms lisibles des actions, par adresse
 const ACTIONS = {
   '/equipe/soins/vente': 'Soin : comment il a été vendu',
+  '/equipe/parcours/ajouter': 'Parcours vendu hors Shopify (numéro SP)',
   '/equipe/reserver': 'Réservation ajoutée', '/equipe/modifier': 'Réservation modifiée', '/equipe/annuler': 'Réservation annulée ou absence', '/equipe/retablir': 'Réservation remise', '/equipe/prospects/note': 'Note sur un prospect', '/equipe/prospects/suivi': 'Suivi d’un prospect', '/equipe/prospects/importer/confirmer': 'Import de prospects',
   '/equipe/jour': 'Journée bloquée ou note', '/equipe/clients/ajuster': 'Forfait d’une cliente poinçonné ou corrigé', '/equipe/clients/courriel': 'Courriel envoyé à une cliente', '/equipe/clients/living': 'Contenu Living modifié', '/equipe/operations/ajouter': 'Opération ajoutée à une journée', '/equipe/operations/retirer': 'Opération retirée d’une journée', '/equipe/reglages': 'Réglages modifiés', '/equipe/importer': 'Import',
   '/equipe/soins/ajouter': 'Soin ajouté', '/equipe/soins/assigner': 'Thérapeute assignée', '/equipe/soins/annuler': 'Soin annulé', '/equipe/soins/groupe': 'Soins donnés à une thérapeute',

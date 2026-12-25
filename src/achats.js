@@ -271,6 +271,7 @@ async function synchroniser(db, client, source, depuis) {
       const c = o.billingAddress || o.shippingAddress || {};
       for (const l of o.lineItems.nodes) {
         const handle = source === 'carbon' ? null : require('./shopify').handleDuTitre(l.title);
+        const promo = source === 'carbon' ? null : require('./shopify').promoDuTitre(l.title, l.variantTitle); // V8.6
         let produit = handle && L.produit(db, handle) ? handle : null;
         if (source === 'carbon') {
           if (!ESTANKHORA.test(plat([/ankhora/i.test(l.vendor || '') ? 'ankhora' : '', l.title, l.variantTitle, handle].join(' ')))) continue;
@@ -280,7 +281,7 @@ async function synchroniser(db, client, source, depuis) {
         enregistrer(db, {
           cle: `${source}:${l.id}`, ligne_id: l.id, source, numero: o.name, nom: [c.firstName, c.lastName].filter(Boolean).join(' ') || o.email,
           courriel: o.email, telephone: o.phone || c.phone || (o.shippingAddress || {}).phone, libelle: l.title + (l.variantTitle && l.variantTitle !== 'Default Title' ? ' · ' + l.variantTitle : ''),
-          produit, handle: source === 'ankhora' ? handle : produit, variante, etat: etatPour(l.variantTitle || l.title), quantite: l.quantity,
+          produit, handle: source === 'ankhora' ? handle : produit, variante, etat: etatPour(l.variantTitle || l.title), quantite: l.quantity * (promo ? promo.parAchat : 1), echeance: promo ? promo.echeance : null,
           montant: l.originalTotalSet && l.originalTotalSet.shopMoney.amount, date_achat: o.createdAt.slice(0, 10), statut: o.cancelledAt ? 'annule' : 'actif',
         });
         n++;
@@ -291,4 +292,21 @@ async function synchroniser(db, client, source, depuis) {
   return n;
 }
 
-module.exports = { lier, completerCoordonnees, echeancePour, appliquerRegles, enregistrer, trouver, lister, changer, deviner, preparer, synchroniser, avecReservations, produitPour, etatPour, numero, CHAMPS, SOURCES, STATUTS, ETAPES };
+/**
+ * V8.6 : achats des promos ankhora.care déjà synchronisés avant que le tableau les reconnaisse (produit vide) :
+ * on leur donne leur parcours, leur nombre de journées et leur date limite. Une seule fois par achat (ensuite le produit n'est plus vide).
+ */
+function corrigerPromos(db) {
+  const S = require('./shopify');
+  const rows = db.prepare("SELECT * FROM achats WHERE source = 'ankhora' AND (produit IS NULL OR produit = '' OR handle = 'quatre-saisons-ankhora')").all();
+  const u = db.prepare("UPDATE achats SET produit = ?, handle = ?, quantite = ?, echeance = COALESCE(echeance, ?), maj_le = datetime('now') WHERE id = ?");
+  let n = 0;
+  for (const r of rows) {
+    const promo = S.promoDuTitre(r.libelle, r.variante);
+    if (!promo || !L.produit(db, promo.handle)) continue;
+    u.run(promo.handle, promo.handle, Math.max(1, Number(r.quantite) || 1) * promo.parAchat, promo.echeance, r.id); n++;
+  }
+  return n;
+}
+
+module.exports = { corrigerPromos, lier, completerCoordonnees, echeancePour, appliquerRegles, enregistrer, trouver, lister, changer, deviner, preparer, synchroniser, avecReservations, produitPour, etatPour, numero, CHAMPS, SOURCES, STATUTS, ETAPES };

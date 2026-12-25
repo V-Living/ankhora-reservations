@@ -315,7 +315,10 @@ function valeurs(db, id) {
   const r = db.prepare(`SELECT r.*, p.nom produit_nom, e.nom espace_nom FROM reservations r JOIN produits p ON p.handle = r.produit
     LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.id = ?`).get(id);
   if (!r) return null;
-  const cle = clePour(r);
+  // V8.6 : une journée de promo (Cocooning, 4 saisons) porte le nom de la promo et prend le modèle « journée » : pas de choix d'état ni de stations
+  const achat = r.ligne_id ? db.prepare('SELECT libelle, variante FROM achats WHERE ligne_id = ? LIMIT 1').get(r.ligne_id) : null;
+  const promo = achat ? require('./shopify').promoDuTitre(achat.libelle, achat.variante) : null;
+  const cle = promo ? 'journee' : clePour(r);
   const nocturneTpl = ['immersion', 'vip', 'nuit'].includes(cle);
   const items = R.deReservation(db, id);
   const texteDej = R.texteDejeuner(db);
@@ -346,10 +349,11 @@ ${lesSoins.map((s) => `- ${s.type} · ${s.duree} min${s.heure ? ' à ' + s.heure
     return parts.join('\n\n');
   };
   return {
-    r, cle, ajoutsPour, bonifie: lesSoins.length > 0 || nuitAjoutee,
+    // V8.6 : un soin nocturne offert (4 saisons) n'est pas un ajout : on invite encore à ajouter un soin de bio-optimisation
+    r, cle, ajoutsPour, bonifie: lesSoins.length > 0 || (nuitAjoutee && /soin nocturne/i.test(aRegler)),
     v: {
       prenom: String(r.nom).split(' ')[0], nom: r.nom, commande: r.commande || '—', date: L.longDate(r.date), date_depart: L.longDate(L.addDays(r.date, 1)),
-      heure: r.plage || '9 h', parcours: r.produit_nom, etat: r.etat || 'à choisir avec l’équipe', espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
+      heure: r.plage || '9 h', parcours: promo ? promo.nom : r.produit_nom, etat: r.etat || (promo ? 'ta journée est déjà composée par l’équipe Ankhora' : 'à choisir avec l’équipe'), espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
       repas: repas.length ? repas.map((x) => '- ' + x).join('\n') : 'Aucun repas choisi pour l’instant.', soins: soins.join(', ') || 'Aucun', gps: GPS,
       stationnement: stationnementPour(r.date),
     },

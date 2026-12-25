@@ -60,12 +60,29 @@ const TITRES = {
   'ankhora living · offre sur place': 'ankhora-living-sur-place', "soin nocturne d'integration · ajout a un parcours": 'ankhora-nuit',
   'soin de bio-optimisation': 'ankhora-soin', 'coffret decouverte · offrir un etat': 'ankhora-coffret-decouverte',
   'coffret exploration · offrir un etat': 'ankhora-coffret-exploration', 'coffret signature · offrir un etat': 'ankhora-coffret-signature',
-  'tes 4 saisons bien-etre chez ankhora': 'quatre-saisons-ankhora',
 };
+// V8.6 (Boxing Day, 26 au 31 déc. 2026) : les promos se réservent comme des journées Signature (journée complète, 4 sessions, dîner, état choisi).
+// fois : journées par achat ; nuit : un soin nocturne offert après chaque journée (jamais le petit-déjeuner, 17 $ en option) ;
+// echeance : date limite pour vivre la journée, selon la page du produit ; « 2 personnes » compte 2 places.
+const PROMOS = [
+  { re: /4 saisons/, nom: 'Tes 4 saisons', handle: 'ankhora-signature', fois: 4, nuit: true, echeance: '2027-12-31' },
+  { re: /cocooning/, nom: 'Journée Cocooning & biohacking', handle: 'ankhora-signature', fois: 1, nuit: false, echeance: '2027-03-31' },
+];
+/** La promo d'une ligne de commande, avec le nombre de personnes de sa variante (« 2 personnes ») ; null si ce n'est pas une promo */
+function promoDuTitre(titre, variante) {
+  const t = plat(titre);
+  const p = PROMOS.find((x) => x.re.test(t));
+  if (!p) return null;
+  const m = plat(`${variante || ''} ${titre}`).match(/(\d+)\s*personnes?/);
+  const personnes = m ? Math.max(1, Number(m[1])) : 1;
+  return { ...p, personnes, parAchat: p.fois * personnes };
+}
 function handleDuTitre(titre) {
   const t = plat(titre);
   if (!t) return null;
   if (TITRES[t]) return TITRES[t];
+  const promo = promoDuTitre(titre);
+  if (promo) return promo.handle;
   if (/coffret|carte.cadeau|gift card/.test(t)) return null;
   if (/nocturne/.test(t)) return 'ankhora-nuit';
   if (/bio-optimisation/.test(t)) return 'ankhora-soin';
@@ -100,9 +117,10 @@ async function trouverCommande(numero, courriel, sansCourriel) {
     email: o.email,
     nom: [c.firstName, c.lastName].filter(Boolean).join(' ') || o.email,
     telephone: o.phone || c.phone || (o.billingAddress && o.billingAddress.phone) || '',
-    lignes: o.lineItems.nodes.map((l) => ({
-      id: l.id, handle: handleDuTitre(l.title), titre: l.title, variante: l.variantTitle || '', quantite: l.quantity,
-    })),
+    lignes: o.lineItems.nodes.map((l) => {
+      const promo = promoDuTitre(l.title, l.variantTitle);
+      return { id: l.id, handle: handleDuTitre(l.title), titre: l.title, variante: l.variantTitle || '', quantite: l.quantity * (promo ? promo.parAchat : 1), echeance: promo ? promo.echeance : null };
+    }),
   };
 }
 
@@ -124,4 +142,4 @@ async function chercherCommandes(texte) {
   });
 }
 
-module.exports = { gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, ankhora, carbon };
+module.exports = { gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, promoDuTitre, PROMOS, ankhora, carbon };
