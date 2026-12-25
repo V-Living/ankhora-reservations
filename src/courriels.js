@@ -12,7 +12,7 @@ const VARIABLES = {
   date_depart: 'Lendemain (départ du soin nocturne)', heure: 'Heure d’arrivée ou bloc', parcours: 'Parcours', etat: 'État choisi',
   espace: 'Espace du soin nocturne', personnes: 'Nombre de personnes', repas: 'Repas choisis', soins: 'Soins de bio-optimisation', gps: 'Lien Google Maps',
   stationnement: 'Où se stationner, avec le plan (hiver ou été selon la date de la visite)',
-  ajouts: 'Ce que la cliente a ajouté : soin nocturne avec petit-déjeuner et départ, soins de bio-optimisation, montant à régler sur place (vide s’il n’y a rien)',
+  ajouts: 'Ce que la cliente a ajouté : soin nocturne et départ, petit-déjeuner s’il a été pris, soins de bio-optimisation, montant à régler sur place (vide s’il n’y a rien)',
   'bonifier:debut': 'Début du texte « Envie de bonifier » : il disparaît quand la cliente a déjà ajouté un soin nocturne ou un soin de bio-optimisation',
   'bonifier:fin': 'Fin du texte « Envie de bonifier »',
 };
@@ -96,7 +96,7 @@ ${CHANGER}
 
 ${FIN}`;
 
-const nocturne = (titre, extraIntro) => `Bonjour {{prenom}},
+const nocturne = (titre, extraIntro, dejInclus = true) => `Bonjour {{prenom}},
 
 Quelle joie de savoir que tu as choisi de t’offrir ce moment, pour ton corps, ton cœur et ta conscience. Toute l’équipe d’Ankhora est honorée de t’accueillir pour ton parcours **${titre}**.${extraIntro || ''}
 
@@ -105,7 +105,7 @@ Quelle joie de savoir que tu as choisi de t’offrir ce moment, pour ton corps, 
 - **État :** {{etat}}
 - **Jour 1 :** {{date}}, arrivée à l’Espace Ankhora quelques minutes avant 9 h. Parcours de 9 h à 16 h.
 - **Soin nocturne :** {{espace}}, le soir du jour 1, à partir de 16 h
-- **Jour 2 :** {{date_depart}}, petit-déjeuner inclus entre 8 h et 9 h, départ au plus tard à 11 h
+- **Jour 2 :** {{date_depart}}, ${dejInclus ? 'petit-déjeuner inclus entre 8 h et 9 h' : 'petit-déjeuner entre 8 h et 9 h'}, départ au plus tard à 11 h
 - **Personnes :** {{personnes}}
 - **Commande :** {{commande}}
 
@@ -157,7 +157,7 @@ Pour amorcer ton expérience en douceur avant même ton arrivée, voici une méd
 ## Tes repas
 {{repas}}
 `) },
-  nuit: { nom: 'Anciens forfaits avec soin nocturne', sujet: '✨ Ton parcours chez Ankhora est confirmé !', corps: nocturne('{{parcours}}') },
+  nuit: { nom: 'Anciens forfaits avec soin nocturne', sujet: '✨ Ton parcours chez Ankhora est confirmé !', corps: nocturne('{{parcours}}', '', false) },
 };
 
 // V6.2 (Valérie, 13 déc. 2026) : les courriels des ambassadrices et de Mon espace, modifiables comme les confirmations.
@@ -268,6 +268,12 @@ function init(db) {
     }
     db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_ajouts_v84', '1')").run();
   }
+  // V8.5 : le petit-déjeuner n'est inclus que dans l'Immersion (et le VIP) : on enlève « inclus » que la V8.4 avait ajouté aux anciens forfaits avec soin nocturne
+  if (!db.prepare("SELECT 1 FROM reglages WHERE cle = 'courriels_dejeuner_v85'").get()) {
+    const m = modele(db, 'nuit');
+    if (m) db.prepare('UPDATE courriels SET corps = ? WHERE cle = ?').run(m.corps.replace('petit-déjeuner inclus entre 8 h et 9 h', 'petit-déjeuner entre 8 h et 9 h'), 'nuit');
+    db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_dejeuner_v85', '1')").run();
+  }
 }
 function migrerV84(corps) {
   let c = String(corps);
@@ -316,7 +322,9 @@ function valeurs(db, id) {
   const qte = (x) => (x.quantite > 1 ? ' × ' + x.quantite : '');
   // V8.4 : le petit-déjeuner n'est plus un « choix » : il va avec la nuit (le lendemain matin), jamais sous le dîner d'une journée
   const dej = items.find((x) => x.moment === 'dejeuner');
-  const lignesDej = dej ? `Petit-déjeuner du lendemain, inclus, entre 8 h et 9 h${texteDej ? ' : ' + texteDej : ''}${qte(dej)}` : null;
+  // V8.5 (Val, 25 déc. 2026) : le petit-déjeuner est inclus dans l'Immersion seulement (et le VIP, retiré de la vente). Ailleurs, il est en sus.
+  const dejInclus = ((settings(db).repas_inclus || {})[r.produit] || []).includes('dejeuner');
+  const lignesDej = dej ? `Petit-déjeuner du lendemain${dejInclus ? ', inclus' : ''}, entre 8 h et 9 h${texteDej ? ' : ' + texteDej : ''}${qte(dej)}` : null;
   const repas = items.filter((x) => x.moment !== 'dejeuner').map((x) => `${R.MOMENTS.find((m) => m.k === x.moment).nom} : ${x.choix}${qte(x)}`);
   if (nocturneTpl && lignesDej) repas.push(lignesDej);
   const lesSoins = db.prepare(`SELECT type, duree, heure FROM soins WHERE reservation_id = ? AND statut = 'confirme'`).all(id);
@@ -331,8 +339,7 @@ function valeurs(db, id) {
     const parts = [];
     if (r.espace_nom && !a('espace') && !nocturneTpl) parts.push(`## Ton soin nocturne d’intégration
 Ton soin nocturne se vit dans l’espace **${r.espace_nom}**, le soir du ${L.longDate(r.date)}, à partir de 16 h. Pendant ce repos d’intégration, le corps poursuit ce qu’il a reçu le jour.
-- **Petit-déjeuner inclus :** le lendemain, ${L.longDate(L.addDays(r.date, 1))}, entre 8 h et 9 h${texteDej ? ` (${texteDej})` : ''}
-- **Départ :** au plus tard à ${depart}`);
+${dej ? `- **Petit-déjeuner :** le lendemain, ${L.longDate(L.addDays(r.date, 1))}, entre 8 h et 9 h${texteDej ? ` (${texteDej})` : ''}${qte(dej)}\n` : ''}- **Départ :** au plus tard à ${depart}`);
     if (lesSoins.length && !a('soins')) parts.push(`## ${lesSoins.length > 1 ? 'Tes soins' : 'Ton soin'} de bio-optimisation
 ${lesSoins.map((s) => `- ${s.type} · ${s.duree} min${s.heure ? ' à ' + s.heure : ''}`).join('\n')}`);
     if (aRegler) parts.push(`**À régler sur place :** ${aRegler}`);
