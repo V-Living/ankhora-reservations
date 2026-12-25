@@ -52,6 +52,11 @@ const APPORTER = `## À apporter
 **Petit conseil :** privilégie des vêtements doux et confortables.`;
 const SOINS = `## Envie de bonifier ton expérience ?
 Tu aimerais ajouter un soin de bio-optimisation à ta journée ? Bien plus qu’un massage : un soin qui parle au système nerveux. Réponds simplement à ce courriel ou appelle-nous au 450 324-0369, et nous vérifierons les disponibilités.`;
+// V8.7 (25 déc. 2026) : le courriel « Après l'achat » donne aussi le lien « Réserver ma journée », pour réserver avec le numéro sans créer de compte
+// (achats faits sur place, numéros SP). Ajouté une seule fois aux textes déjà enregistrés.
+const RESERVER_SANS_COMPTE = `Sans compte, ou pour un cadeau : réservez avec votre numéro de commande et le courriel de votre achat.
+
+[bouton: Réserver ma journée]({{lien_reserver}})`;
 // V8.4 (Val, 25 déc. 2026) : « Envie de bonifier » ne s'affiche plus quand la cliente a déjà ajouté un soin nocturne ou un soin
 const BONIFIER = `{{bonifier:debut}}
 ${SOINS}
@@ -196,7 +201,7 @@ Ce n’est pas toi ? Ignore ce courriel : ton mot de passe actuel reste le même
 
 L’équipe Ankhora` },
   apres_achat: { nom: 'Après l’achat · Comment réserver', sujet: 'Votre achat Ankhora : réservez votre date', optionnel: true,
-    variables: { prenom: 'Prénom', commande: 'Numéro de commande (AK…)', achat: 'Ce qui a été acheté (une ligne par article)', lien_espace: 'Lien vers Mon espace' },
+    variables: { prenom: 'Prénom', commande: 'Numéro de commande (AK…)', achat: 'Ce qui a été acheté (une ligne par article)', lien_espace: 'Lien vers Mon espace', lien_reserver: 'Lien vers « Réserver ma journée » (avec le numéro et le courriel, sans compte)' },
     corps: `Bonjour {{prenom}},
 
 Merci pour votre confiance. Votre achat est confirmé.
@@ -209,6 +214,8 @@ Merci pour votre confiance. Votre achat est confirmé.
 Réservez en ligne dans Mon espace. Entrez avec le courriel de votre achat : vous choisissez votre date et vous voyez ce qu’il vous reste et vos commandes. La première fois, vous recevez un lien pour choisir votre mot de passe.
 
 [bouton: Ouvrir Mon espace]({{lien_espace}})
+
+${RESERVER_SANS_COMPTE}
 
 Vous préférez qu’on s’en occupe ? Écrivez-nous à hello@ankhora.care avec deux dates qui vous conviennent, ou appelez-nous au 450 324-0369.
 
@@ -274,6 +281,22 @@ function init(db) {
     if (m) db.prepare('UPDATE courriels SET corps = ? WHERE cle = ?').run(m.corps.replace('petit-déjeuner inclus entre 8 h et 9 h', 'petit-déjeuner entre 8 h et 9 h'), 'nuit');
     db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_dejeuner_v85', '1')").run();
   }
+  if (!db.prepare("SELECT 1 FROM reglages WHERE cle = 'courriels_reserver_v87'").get()) {
+    const m = modele(db, 'apres_achat');
+    if (m) db.prepare('UPDATE courriels SET corps = ? WHERE cle = ?').run(migrerV87(m.corps), 'apres_achat');
+    db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('courriels_reserver_v87', '1')").run();
+  }
+}
+/** V8.7 : ajoute le bouton « Réserver ma journée » au courriel « Après l'achat » enregistré, sans toucher au reste du texte */
+function migrerV87(corps) {
+  const c = String(corps);
+  if (/\{\{\s*lien_reserver\s*\}\}/.test(c)) return c;
+  const i = c.indexOf('Vous préférez qu’on s’en occupe');
+  if (i >= 0) return `${c.slice(0, i)}${RESERVER_SANS_COMPTE}\n\n${c.slice(i)}`;
+  const b = c.search(/\[bouton:[^\]]*\]\(\{\{\s*lien_espace\s*\}\}\)/);
+  if (b >= 0) { const f = c.indexOf('\n', b); const fin = f >= 0 ? f : c.length; return `${c.slice(0, fin)}\n\n${RESERVER_SANS_COMPTE}${c.slice(fin)}`; }
+  const a = c.indexOf('Au plaisir');
+  return a >= 0 ? `${c.slice(0, a)}${RESERVER_SANS_COMPTE}\n\n${c.slice(a)}` : `${c}\n\n${RESERVER_SANS_COMPTE}`;
 }
 function migrerV84(corps) {
   let c = String(corps);
@@ -350,7 +373,7 @@ ${lesSoins.map((s) => `- ${s.type} · ${s.duree} min${s.heure ? ' à ' + s.heure
   };
   return {
     // V8.6 : un soin nocturne offert (4 saisons) n'est pas un ajout : on invite encore à ajouter un soin de bio-optimisation
-    r, cle, ajoutsPour, bonifie: lesSoins.length > 0 || (nuitAjoutee && /soin nocturne/i.test(aRegler)),
+    r, cle, promo, ajoutsPour, bonifie: lesSoins.length > 0 || (nuitAjoutee && /soin nocturne/i.test(aRegler)),
     v: {
       prenom: String(r.nom).split(' ')[0], nom: r.nom, commande: r.commande || '—', date: L.longDate(r.date), date_depart: L.longDate(L.addDays(r.date, 1)),
       heure: r.plage || '9 h', parcours: promo ? promo.nom : r.produit_nom, etat: r.etat || (promo ? 'ta journée est déjà composée par l’équipe Ankhora' : 'à choisir avec l’équipe'), espace: r.espace_nom || '—', personnes: String(r.personnes || 1),
@@ -409,7 +432,9 @@ function composer(db, id, cleForcee, brouillon) {
   if (!x) return null;
   const m = brouillon || modele(db, cleForcee || x.cle);
   const sujet = remplir(m.sujet, x.v);
-  const corps = remplir(bonifier(m.corps, x.bonifie), { ...x.v, ajouts: x.ajoutsPour(m.corps) });
+  // V8.7 : pour une promo, la ligne « État : » n'a pas de sens (journée déjà composée) : elle devient une phrase, seulement dans ce courriel
+  const base = x.promo && !x.r.etat ? m.corps.replace(/^-\s*\*\*État\s*:\*\*\s*\{\{\s*etat\s*\}\}[ \t]*$/m, '- Ta journée est déjà composée par l’équipe Ankhora.') : m.corps;
+  const corps = remplir(bonifier(base, x.bonifie), { ...x.v, ajouts: x.ajoutsPour(m.corps) });
   return { cle: cleForcee || x.cle, actif: Boolean(m.actif), sujet, html: page(sujet, enHtml(corps)), courriel: x.r.courriel, nom: x.r.nom };
 }
 
@@ -427,4 +452,4 @@ function apercu(cle, m) {
   return document(sujet, page(sujet, enHtml(remplir(bonifier(m.corps, false), v))));
 }
 
-module.exports = { migrerV84, bonifier, saison, fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };
+module.exports = { migrerV87, migrerV84, bonifier, saison, fixe, special, estSpecial, variablesPour, SPECIAUX, apercu, document, init, liste, modele, enregistrer, remettre, composer, clePour, VARIABLES, DEFAUTS, enHtml, page, remplir };

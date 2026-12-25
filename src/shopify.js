@@ -68,6 +68,23 @@ const PROMOS = [
   { re: /4 saisons/, nom: 'Tes 4 saisons', handle: 'ankhora-signature', fois: 4, nuit: true, echeance: '2027-12-31' },
   { re: /cocooning/, nom: 'Journée Cocooning & biohacking', handle: 'ankhora-signature', fois: 1, nuit: false, echeance: '2027-03-31' },
 ];
+/**
+ * V8.7 : prix réguliers (avant taxes) lus sur la page publique du produit d'ankhora.care, une liste de { titre, prix } par variante.
+ * Aucune clé ni permission de l'app (elle lit seulement les commandes). null si la page ne répond pas : l'équipe écrit alors le prix.
+ * En test, jamais de vrai appel : prixPublics.test(handle) donne la réponse.
+ */
+async function prixPublics(handle) {
+  if (process.env.NODE_ENV === 'test') return prixPublics.test ? prixPublics.test(handle) : null;
+  try {
+    const r = await fetch(`https://ankhora.care/products/${encodeURIComponent(handle)}.json`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const v = ((j && j.product && j.product.variants) || []).map((x) => ({ titre: x.title === 'Default Title' ? '' : String(x.title || ''), prix: Number(x.price) })).filter((x) => x.prix > 0);
+    return v.length ? v : null;
+  } catch { return null; }
+}
+prixPublics.test = null;
+
 /** La promo d'une ligne de commande, avec le nombre de personnes de sa variante (« 2 personnes ») ; null si ce n'est pas une promo */
 function promoDuTitre(titre, variante) {
   const t = plat(titre);
@@ -142,4 +159,4 @@ async function chercherCommandes(texte) {
   });
 }
 
-module.exports = { gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, promoDuTitre, PROMOS, ankhora, carbon };
+module.exports = { prixPublics, gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, promoDuTitre, PROMOS, ankhora, carbon };

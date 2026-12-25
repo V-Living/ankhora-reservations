@@ -118,7 +118,7 @@ function createApp(db) {
       <td><b>${esc(r.nom || '—')}</b><br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
       <td>${esc(r.libelle || r.produit_nom || '')}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${r.montant != null ? `<br><span class="muted">${r.montant.toFixed(2).replace('.', ',')} $${r.date_achat ? ' · ' + esc(r.date_achat) : ''}</span>` : r.date_achat ? `<br><span class="muted">${esc(r.date_achat)}</span>` : ''}</td>
       <td>${r.quantite - r.reste} / ${r.quantite}${r.utilise ? `<br><span class="muted">${r.utilise} déjà fait${r.utilise > 1 ? 's' : ''}</span>` : ''}${resv ? '<br>' + resv : ''}</td>
-      <td>${r.etape === 'a_reserver' && r.reservations.length ? `<span class="st st--reserve">Réservé</span><br><span class="st st--a_reserver" style="margin-top:4px">${r.reste} à réserver</span>` : `<span class="st st--${r.etape}">${esc(AC.ETAPES[r.etape])}</span>`}${r.echeance ? `<br><span class="muted">jusqu’au ${esc(r.echeance)}</span>` : ''}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
+      <td>${r.etape === 'a_reserver' && r.reservations.length ? `<span class="st st--reserve">Réservé</span><br><span class="st st--a_reserver" style="margin-top:4px">${r.reste} à réserver</span>` : `<span class="st st--${r.etape}">${esc(AC.ETAPES[r.etape])}</span>`}${r.echeance ? `<br><span class="muted">jusqu’au ${esc(r.echeance)}</span>` : ''}${r.rabais ? `<br><span class="muted">Rabais disponible : <b>${(r.rabais.reste).toFixed(2).replace('.', ',')} $</b> (${r.rabais.restant} journée${r.rabais.restant > 1 ? 's' : ''} sur ${r.rabais.total}${r.rabais.applique ? ', déjà appliqué ' + r.rabais.applique.toFixed(2).replace('.', ',') + ' $' : ''})</span>` : ''}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
       <td>${r.etape === 'a_reserver' && r.produit !== 'carte-cadeau' ? `<a class="btn btn--line btn--sm" href="${lien}" target="_blank">Réserver</a>` : r.produit === 'carte-cadeau' && r.etape === 'a_reserver' ? '<span class="pill pill--e">Carte à utiliser à la caisse</span>' : ''}
         <details class="gerer"><summary>Gérer</summary><form method="post" action="/equipe/achats/modifier">
           <input type="hidden" name="id" value="${r.id}"><input type="hidden" name="retour" value="${esc(retour)}">
@@ -1350,6 +1350,80 @@ function createApp(db) {
       <p class="muted">Le montant reste une note : la vente est déjà comptée par Square dans les Indicateurs. Les promos du Boxing Day gardent leur date limite (Cocooning : 31 mars 2027 ; 4 saisons : 31 décembre 2027).</p>
       <button class="btn">Ajouter le parcours</button></form>`;
   }
+  // V8.7 (Val, 25 déc. 2026) : après sa date limite, un achat (promo, ancien forfait) devient un rabais sur un parcours à prix régulier, jamais sur une autre promo.
+  // Rabais = prix payé × journées ni vécues ni réservées ÷ journées achetées. Si le rabais dépasse le prix choisi, le reste est gardé pour un autre parcours.
+  const REGULIERS = VENTES_SUR_PLACE.slice(0, 4);
+  const mtRabais = (n) => (Math.round(Number(n) * 100) / 100).toFixed(2).replace('.', ',').replace(',00', '') + ' $';
+  function formRabais(f = {}, err) {
+    return `<form method="get" action="/equipe/parcours/rabais" class="card" id="rabais"><p class="lbl">Achat échu</p><h2 style="margin-top:4px">Appliquer un rabais</h2>
+      <p class="muted">Après la date limite d’une promo ou d’un ancien forfait, les journées qui restent deviennent un rabais sur un parcours à prix régulier (jamais sur une autre promo). Une journée déjà réservée compte comme utilisée.</p>
+      ${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <div class="row2"><div><label>Numéro de l’achat échu</label><input name="numero" required placeholder="AK1234, SP1001…" value="${esc(f.numero || '')}"></div>
+        <div><label>Courriel ou téléphone de la cliente</label><input name="ident" required value="${esc(f.ident || '')}"></div>
+        <div><label>Parcours à prix régulier qu’elle choisit</label><select name="parcours" required><option value="">Choisissez…</option>${REGULIERS.map((v) => `<option value="${v.k}"${f.parcours === v.k ? ' selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></div></div>
+      <button class="btn">Voir le calcul</button></form>`;
+  }
+  function rabaisPour(f) {
+    const cmd = AC.trouver(db, f.numero, f.ident);
+    if (!cmd || cmd.carte) throw new Error('Aucun achat avec ce numéro et ce courriel ou téléphone.');
+    if (!cmd.echus.length) throw new Error('Cet achat est encore valide : la cliente peut réserver ses journées.');
+    const v = REGULIERS.find((x) => x.k === f.parcours);
+    if (!v) throw new Error('Choisissez un parcours à prix régulier.');
+    return { cmd, v, credit: cmd.credit };
+  }
+  async function pageRabais(f, err) {
+    let x;
+    try { x = rabaisPour(f); } catch (e) { return page('Parcours', `<p class="lbl">Opérations</p><h1>Appliquer un rabais</h1>${formRabais(f, e.message)}`, { equipe: true }); }
+    const { cmd, v, credit } = x;
+    const prix = await shopify.prixPublics(v.handle);
+    const lignes = cmd.echus.map((e) => `<tr><td><b>${esc(e.numero)}</b><br>${esc(e.libelle || '')}</td><td>${e.montant != null ? mtRabais(e.montant) : '—'}</td><td>${e.restant} sur ${e.total}</td><td>${mtRabais(e.valeur)}</td><td>${e.applique ? mtRabais(e.applique) : '—'}</td><td><b>${mtRabais(e.reste)}</b></td></tr>`).join('');
+    const choix = (prix || []).map((p, i) => `<label class="cl-etat"><input type="radio" name="choix" value="${i}"${i === 0 ? ' checked' : ''} required> ${esc(p.titre || v.nom)} · ${mtRabais(p.prix)} → <b>${mtRabais(Math.max(0, p.prix - credit))} à payer</b>${credit > p.prix ? ` (il lui restera ${mtRabais(credit - p.prix)} de rabais)` : ''}</label>`).join('');
+    return page('Parcours', `<p class="lbl">Opérations</p><h1>Appliquer un rabais</h1>
+      <div class="card"><h2 style="margin-top:0">${esc(cmd.nom)} · rabais disponible : ${mtRabais(credit)}</h2>
+      <table><thead><tr><th>Achat</th><th>Payé</th><th>Journées qui restent</th><th>Valeur</th><th>Déjà appliqué</th><th>Disponible</th></tr></thead><tbody>${lignes}</tbody></table></div>
+      ${credit <= 0 ? `<p class="err">Il ne reste aucun rabais sur cet achat : toutes ses journées ont été vécues, réservées ou déjà appliquées.</p><p><a href="/equipe/parcours#rabais">Retour</a></p>` : `
+      <form method="post" action="/equipe/parcours/rabais" class="card">${err ? `<p class="err">${esc(err)}</p>` : ''}
+        <input type="hidden" name="numero" value="${esc(f.numero)}"><input type="hidden" name="ident" value="${esc(f.ident)}"><input type="hidden" name="parcours" value="${esc(v.k)}">
+        ${prix ? `<input type="hidden" name="prix_site" value="${esc(JSON.stringify(prix))}"><p class="lbl">${esc(v.nom)}, prix du site ankhora.care avant taxes</p>${choix}` : `<p class="muted">Le prix du site n’a pas pu être lu. Écrivez le prix régulier avant taxes.</p>`}
+        <div class="row2"><div><label>${prix ? 'Ou un autre prix régulier avant taxes (facultatif)' : 'Prix régulier avant taxes'}</label><input name="prix" inputmode="decimal"${prix ? '' : ' required'}></div>
+          ${prix ? '' : `<div><label>État (facultatif)</label><select name="etat"><option value="">La cliente le choisit en réservant</option>${ETATS_CLIENT.map((e) => `<option>${esc(e)}</option>`).join('')}</select></div>`}</div>
+        <p class="muted">Le tableau crée un parcours SP pour la cliente, note le rabais sur l’achat ${esc(cmd.name)} et vous dit combien encaisser (Square).</p>
+        <button class="btn">Appliquer le rabais et créer le parcours</button> <a href="/equipe/parcours#rabais" class="btn btn--line">Annuler</a></form>`}`, { equipe: true });
+  }
+  function appliquerRabais(f, qui) {
+    const { cmd, v, credit } = rabaisPour(f);
+    if (credit <= 0) throw new Error('Il ne reste aucun rabais sur cet achat.');
+    let prixSite = null; try { prixSite = f.prix_site ? JSON.parse(f.prix_site) : null; } catch { prixSite = null; }
+    const libre = Number(String(f.prix || '').replace(/[^\d.,]/g, '').replace(',', '.'));
+    const pick = prixSite && prixSite[Number(f.choix)];
+    const prix = libre > 0 ? libre : pick ? Number(pick.prix) : 0;
+    if (!(prix > 0)) throw new Error('Choisissez le prix du parcours.');
+    const titre = !(libre > 0) && pick ? String(pick.titre || '') : (f.etat && ETATS_CLIENT.includes(f.etat) ? f.etat : '');
+    const applique = Math.round(Math.min(credit, prix) * 100) / 100;
+    const aPayer = Math.round((prix - applique) * 100) / 100;
+    const numero = prochainNumeroSurPlace();
+    const nom = cmd.nom; const courriel = (cmd.email || '').toLowerCase(); const tel = cmd.telephone || '';
+    const auj = L.today();
+    const ins = db.prepare('INSERT INTO rabais_appliques (achat_id, numero, montant, vers_numero, parcours, prix, a_payer, date, par) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    db.exec('BEGIN');
+    try {
+      let r = applique;
+      for (const e of cmd.echus) {
+        if (r <= 0) break;
+        const part = Math.round(Math.min(r, e.reste) * 100) / 100; if (part <= 0) continue;
+        ins.run(e.id, e.numero, part, numero, `${v.nom}${titre ? ' · ' + titre : ''}`, prix, aPayer, auj, qui || null);
+        db.prepare("UPDATE achats SET statut = 'rabais', maj_le = datetime('now') WHERE id = ? AND statut = 'actif'").run(e.id);
+        r = Math.round((r - part) * 100) / 100;
+      }
+      AC.enregistrer(db, {
+        cle: `equipe:${numero}`, source: 'equipe', numero, nom, courriel, telephone: tel, libelle: v.nom, produit: v.handle, handle: v.handle,
+        variante: titre || 'Default Title', etat: AC.etatPour ? AC.etatPour(titre) : null, quantite: 1, montant: prix, date_achat: auj, echeance: null,
+        note: `Rabais de ${mtRabais(applique)} de l’achat ${cmd.name}, ${mtRabais(aPayer)} à payer${qui ? ', ajouté par ' + qui : ''}`.slice(0, 300),
+      });
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return { numero, k: CL.cle({ courriel, telephone: tel, nom }), applique, aPayer, garde: Math.round((credit - applique) * 100) / 100, nom };
+  }
   function pageParcours(duParam, msg, extra) {
     const cap = capacites();
     const debut = ISO.test(duParam || '') ? duParam : L.today();
@@ -1374,7 +1448,8 @@ function createApp(db) {
         <button class="btn btn--line" style="margin:0">Enregistrer la capacité</button>
         <span class="muted">Sert au maximum de réservations en ligne et au taux d’occupation (aussi dans les Indicateurs).</span></form>
       ${extra && extra.numero ? `<p class="ok">Numéro de la cliente : <b>${esc(extra.numero)}</b>. <a href="/equipe/clients/courriel?k=${encodeURIComponent(extra.k)}&numero=${encodeURIComponent(extra.numero)}&modele=apres_achat">Préparer son courriel « Après l’achat »</a> pour lui envoyer son numéro et le lien pour réserver.</p>` : ''}
-      ${formVenteSurPlace((extra && extra.f) || {}, extra && extra.err)}`, { equipe: true });
+      ${formVenteSurPlace((extra && extra.f) || {}, extra && extra.err)}
+      ${formRabais()}`, { equipe: true });
   }
 
   function grilleSoins(debut) {
@@ -3099,6 +3174,15 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (p === '/equipe/calendrier') return send(res, 200, pageCalendrier(url.searchParams.get('du')));
         if (p === '/equipe/nocturnes') return send(res, 200, pageNocturnes(url.searchParams.get('du')));
         if (p === '/equipe/parcours') return send(res, 200, pageParcours(url.searchParams.get('du'), url.searchParams.get('ok'), { numero: url.searchParams.get('num'), k: url.searchParams.get('k') }));
+        if (p === '/equipe/parcours/rabais' && req.method === 'GET') return send(res, 200, await pageRabais(Object.fromEntries(url.searchParams)));
+        if (p === '/equipe/parcours/rabais' && req.method === 'POST') {
+          const f = req._f || {};
+          try {
+            const a = appliquerRabais(f, moi && moi.nom ? String(moi.nom).split(' ')[0] : null);
+            const msg = `Rabais de ${mtRabais(a.applique)} appliqué pour ${a.nom}. ${a.aPayer > 0 ? `Encaissez ${mtRabais(a.aPayer)} à la caisse (Square).` : 'Rien à payer.'}${a.garde > 0 ? ` Il lui reste ${mtRabais(a.garde)} de rabais pour un autre parcours.` : ''}`;
+            return redirect(res, `/equipe/parcours?ok=${encodeURIComponent(msg)}&num=${encodeURIComponent(a.numero)}&k=${encodeURIComponent(a.k)}#ajouter-parcours`);
+          } catch (e) { return send(res, 400, await pageRabais(f, e.message)); }
+        }
         if (p === '/equipe/parcours/ajouter' && req.method === 'POST') {
           const f = req._f || {};
           try {

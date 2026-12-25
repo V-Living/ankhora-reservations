@@ -53,6 +53,29 @@ function enregistrer(db, a) {
   });
 }
 
+/**
+ * V8.7 : ce qu'un achat échu vaut encore en rabais sur un parcours à prix régulier.
+ * Journées qui restent = achetées − déjà faites − réservées (une réservation à venir compte comme utilisée, une absence aussi).
+ * Valeur = montant payé × journées qui restent ÷ journées achetées. On déduit ce qui a déjà été appliqué (table rabais_appliques).
+ */
+function valeurRestante(db, r) {
+  const vide = { valeur: 0, applique: 0, reste: 0, restant: 0, total: 0 };
+  const m = Number(r.montant) || 0;
+  if (!m || r.statut === 'annule' || r.produit === 'carte-cadeau') return vide;
+  const CL = require('./clients'); const g = CL.genre(r);
+  const so = ['momentum', 'living'].includes(g) ? CL.solde(db, r) : null;
+  let restant, total;
+  if (so && g === 'momentum') { restant = so.reste; total = so.total; }
+  else if (so) { const c = so.compteurs; total = c.signature.total + c.exploration.total; restant = c.signature.reste + c.exploration.reste; }
+  else {
+    const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`).get(r.ligne_id).n;
+    total = Math.max(1, Number(r.quantite) || 1); restant = Math.max(0, total - (Number(r.utilise) || 0) - pris);
+  }
+  const valeur = Math.round(m * restant / Math.max(1, total) * 100) / 100;
+  const applique = db.prepare('SELECT COALESCE(SUM(montant), 0) n FROM rabais_appliques WHERE achat_id = ?').get(r.id).n;
+  return { valeur, applique, reste: Math.max(0, Math.round((valeur - applique) * 100) / 100), restant, total };
+}
+
 /** Commande pour la réservation en ligne (même forme que Shopify). Le client prouve qui il est avec son courriel ou son téléphone. */
 function trouver(db, num, ident, sansIdent, { achatId = null } = {}) {
   const n = numero(num);
@@ -82,7 +105,10 @@ function trouver(db, num, ident, sansIdent, { achatId = null } = {}) {
   return {
     name: n, source: 'achats', email: (rows.find((r) => r.courriel) || {}).courriel || '', nom: r0.nom || 'Client', telephone: (rows.find((r) => r.telephone) || {}).telephone || '',
     statusPageUrl: '', echu: rows.length > 0 && !valides.length,
-    credit: rows.filter((r) => !valides.includes(r) && r.statut !== 'annule').reduce((t, r) => t + (r.montant || 0), 0),
+    // V8.7 (Val, 25 déc. 2026) : après la date limite, seules les journées ni vécues ni réservées deviennent un rabais, au prorata du prix payé
+    // (4 saisons : 25 % par journée qui reste ; duo dont une seule personne est venue : la moitié). Le rabais déjà appliqué est déduit, et le reste est gardé.
+    echus: rows.filter((r) => !valides.includes(r) && r.statut !== 'annule').map((r) => ({ id: r.id, numero: r.numero, libelle: r.libelle, montant: r.montant, ...valeurRestante(db, r) })),
+    get credit() { return Math.round(this.echus.reduce((t, x) => t + x.reste, 0) * 100) / 100; },
     // V6.2 : Momentum (stations) et Living (Signatures et Explorations) deviennent des lignes par profondeur
     lignes: valides.flatMap((r) => CL.lignes(db, r) || [{ id: r.ligne_id, handle: r.handle || r.produit, titre: r.libelle || 'Parcours', variante: r.variante || r.etat || 'Default Title', quantite: Math.max(0, r.quantite - r.utilise), echeance: r.echeance || null }]),
   };
@@ -124,7 +150,8 @@ function avecReservations(db, rows) {
       const ech = CL.echeance(r);
       const echu = r.statut === 'actif' && ech && ech < auj;
       return { ...r, echeance: ech, reservations: so.reservations.map((x) => ({ id: x.id, date: x.date, personnes: x.personnes })), reste: so.reste, solde: so,
-        etape: r.statut !== 'actif' ? r.statut : echu ? 'expire' : so.reste > 0 ? 'a_reserver' : 'reserve' };
+        etape: r.statut !== 'actif' ? r.statut : echu ? 'expire' : so.reste > 0 ? 'a_reserver' : 'reserve',
+        rabais: r.statut === 'rabais' || (r.statut === 'actif' && echu) ? valeurRestante(db, r) : null };
     }
     const res = q.all(r.ligne_id);
     // Une réservation pour 2 personnes utilise 2 parcours d'un achat « 2x »
@@ -132,7 +159,7 @@ function avecReservations(db, rows) {
     const reste = Math.max(0, r.quantite - r.utilise - places);
     const echu = r.statut === 'actif' && r.echeance && r.echeance < auj;
     const etape = r.statut !== 'actif' ? r.statut : echu ? 'expire' : r.produit === 'carte-cadeau' ? (reste > 0 ? 'a_reserver' : 'reserve') : reste > 0 ? 'a_reserver' : 'reserve';
-    return { ...r, reservations: res, reste, etape };
+    return { ...r, reservations: res, reste, etape, rabais: ['expire', 'rabais'].includes(etape) ? valeurRestante(db, r) : null };
   });
 }
 
@@ -309,4 +336,4 @@ function corrigerPromos(db) {
   return n;
 }
 
-module.exports = { corrigerPromos, lier, completerCoordonnees, echeancePour, appliquerRegles, enregistrer, trouver, lister, changer, deviner, preparer, synchroniser, avecReservations, produitPour, etatPour, numero, CHAMPS, SOURCES, STATUTS, ETAPES };
+module.exports = { valeurRestante, corrigerPromos, lier, completerCoordonnees, echeancePour, appliquerRegles, enregistrer, trouver, lister, changer, deviner, preparer, synchroniser, avecReservations, produitPour, etatPour, numero, CHAMPS, SOURCES, STATUTS, ETAPES };
