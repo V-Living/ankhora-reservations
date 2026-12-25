@@ -1333,6 +1333,72 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     assert.strictEqual(RP.enAttente(dbx, 'val@x.ca').length, 1);
   }
 
+  // V8.3 (Val, 25 déc. 2026) : cadeaux des kits Carbon Living
+  {
+    const CD = require('../src/cadeaux');
+    const cleC = 'cle-de-test-cadeaux-carbon-living';
+    const api = (corps, k = cleC) => fetch(base + '/api/carbon/cadeaux', { method: corps ? 'POST' : 'GET', headers: { ...(k ? { Authorization: 'Bearer ' + k } : {}), 'Content-Type': 'application/json' }, body: corps ? JSON.stringify(corps) : undefined });
+    const lireA = (id) => db2.prepare('SELECT * FROM achats WHERE cle = ?').get('cadeau-carbon:' + id);
+    delete process.env.CLE_CADEAUX;
+    assert.strictEqual((await api({ id: '7', kit: 'Metatron', nom: 'X', courriel: 'x@y.z' }, '')).status, 403, 'sans clé dans Render : tout est refusé');
+    assert.ok((await (await fetch(base + '/equipe/achats', { headers: { cookie } })).text()).includes('CLE_CADEAUX'), 'la page dit ce qui manque');
+    process.env.CLE_CADEAUX = cleC;
+    assert.strictEqual((await api(null, 'mauvaise')).status, 403); assert.strictEqual((await api(null, null)).status, 403);
+    const max0 = (await (await fetch(base + '/equipe/nouveautes?depuis=1&achat=0', { headers: { cookie } })).json()).max_achat;
+    const g = await (await api({ id: '7', kit: 'Metatron', nom: 'Rose Cadeau', courriel: 'Rose@Exemple.com' })).json();
+    assert.ok(/^KDO-[2-9A-Z]{8}$/.test(g.code) && g.etat === 'a_reserver', 'code créé');
+    const g2 = await (await api({ id: '7', kit: 'Metatron', nom: 'Rose Cadeau', courriel: 'rose2@exemple.com' })).json();
+    assert.strictEqual(g2.code, g.code, 'la même demande redonne le même code');
+    const ga = lireA('7');
+    assert.deepStrictEqual([ga.courriel, ga.produit, ga.montant, ga.quantite, ga.echeance], ['rose2@exemple.com', 'ankhora-signature', 0, 1, CD.dansMois(L.today(), 12)]);
+    assert.strictEqual(CD.dansMois('2027-02-28', 12), '2028-02-28'); assert.strictEqual(CD.dansMois('2028-02-29', 12), '2029-02-28');
+    assert.strictEqual((await api({ id: '8', kit: 'Seed of Life', nom: 'S', courriel: 's@e.ca' })).status, 400, 'Seed of Life : aucun cadeau');
+    assert.strictEqual((await (await api({ id: '9', kit: 'Ankh', nom: 'Lise', courriel: 'lise@e.ca' })).json()).etat, 'a_reserver');
+    assert.strictEqual(lireA('9').produit, 'ankhora-exploration');
+    // Ce que l'équipe voit : l'avis et la Base de données
+    const avis = await (await fetch(base + '/equipe/nouveautes?depuis=1&achat=' + max0, { headers: { cookie } })).json();
+    assert.ok(avis.achats.length === 2 && avis.achats.every((x) => x.cadeau && /nouvelle ambassadrice Carbon Living/.test(x.achat)), 'avis du cadeau');
+    html = await (await fetch(base + '/equipe/achats?q=' + g.code, { headers: { cookie } })).text();
+    assert.ok(html.includes('Signature offerte · cadeau du kit Metatron') && html.includes('Cadeau Carbon Living') && html.includes('Rose Cadeau') && /Cadeaux des kits Carbon Living : branché/.test(html), 'Base de données');
+    // La cliente réserve avec son code et son courriel
+    assert.ok((await (await fetch(base + '/reserver?commande=' + g.code)).text()).includes(`value="${g.code}"`), 'code déjà rempli dans la page');
+    const depuisIp = { 'x-forwarded-for': '10.8.3.1' };
+    assert.strictEqual((await post('/reserver', { commande: g.code, courriel: 'autre@e.ca' }, depuisIp)).status, 404, 'le code seul ne suffit pas');
+    r = await post('/reserver', { commande: g.code.toLowerCase(), courriel: 'rose2@exemple.com' }, depuisIp);
+    assert.strictEqual(r.status, 303);
+    const tg = new URL(r.headers.get('location'), base).searchParams.get('t');
+    html = await (await fetch(`${base}/reserver/date?t=${tg}&l=0`)).text();
+    const dg = html.match(/name="date" value="(\d{4}-\d{2}-\d{2})"/)[1];
+    r = await post('/reserver/confirmer', { t: tg, l: '0', date: dg, etat: 'Clarté mentale', repas_ok: '1', repas_diner_0: 'Poké saumon' });
+    assert.strictEqual(r.status, 200); assert.ok((await r.text()).includes('C’est réservé'));
+    const etatDe = async (id) => (await (await api()).json()).cadeaux.find((x) => x.id === id);
+    assert.deepStrictEqual([(await etatDe('7')).etat, (await etatDe('7')).date], ['reserve', dg]);
+    assert.ok((await (await fetch(`${base}/equipe?date=${dg}`, { headers: { cookie } })).text()).includes('cadeau du kit Metatron'), 'Journée');
+    r = await post('/reserver', { commande: g.code, courriel: 'rose2@exemple.com' }, depuisIp);
+    html = await (await fetch(base + r.headers.get('location'))).text();
+    assert.ok(!html.includes('Choisir ma date'), 'le code sert une seule fois');
+    // Kit remboursé : une date déjà réservée reste, avec une note ; un code pas encore utilisé s'éteint et ne se rallume pas
+    let x = await (await api({ action: 'annuler', id: '7' })).json();
+    assert.strictEqual(x.annule, false); assert.strictEqual(x.etat, 'reserve'); assert.ok(/remboursé/.test(lireA('7').note)); await api({ action: 'annuler', id: '7' }); assert.strictEqual(lireA('7').note.match(/remboursé/g).length, 1);
+    x = await (await api({ action: 'annuler', id: '9' })).json();
+    assert.strictEqual(x.annule, true); assert.strictEqual((await (await api({ id: '9', kit: 'Ankh', nom: 'Lise', courriel: 'lise@e.ca' })).json()).etat, 'annule');
+    assert.strictEqual((await post('/reserver', { commande: x.code, courriel: 'lise@e.ca' }, depuisIp)).status, 404);
+    // Venue, absente, annulée en prévenant
+    const rg = db2.prepare('SELECT id FROM reservations WHERE ligne_id = ?').get(ga.ligne_id).id;
+    db2.prepare('UPDATE reservations SET date = ? WHERE id = ?').run(L.addDays(L.today(), -1), rg); assert.strictEqual((await etatDe('7')).etat, 'venue');
+    db2.prepare("UPDATE reservations SET statut = 'absent' WHERE id = ?").run(rg); assert.strictEqual((await etatDe('7')).etat, 'absente');
+    db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE id = ?").run(rg); assert.strictEqual((await etatDe('7')).etat, 'a_reserver', 'elle a prévenu : son code redevient bon');
+    // Réservée par l'équipe avec le code, sans passer par la page
+    db2.prepare("INSERT INTO reservations (date, produit, nom, commande, source) VALUES (?, 'ankhora-signature', 'Rose Cadeau', ?, 'equipe')").run(L.addDays(L.today(), 40), g.code); assert.strictEqual((await etatDe('7')).etat, 'reserve');
+    // Un essai remplace l'essai d'avant et n'est jamais dans la liste
+    const e1 = await (await api({ id: 'essai-1', kit: 'Metatron', nom: 'Essai', courriel: 'e@e.ca' })).json(); await api({ id: 'essai-2', kit: 'Metatron', nom: 'Essai', courriel: 'e@e.ca' });
+    assert.ok(e1.code && lireA('essai-1').statut === 'annule' && lireA('essai-2').libelle.startsWith('ESSAI')); assert.ok(!(await etatDe('essai-2')));
+    // Jamais une vente, jamais le courriel « Après l'achat »
+    assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM ventes WHERE numero LIKE 'KDO%'").get().n, 0);
+    assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM envois WHERE numero LIKE 'KDO%'").get().n, 0);
+    delete process.env.CLE_CADEAUX;
+  }
+
   srv.close();
   
   // 17 déc. 2026 : l'app Shopify n'a que « lire les commandes ». Aucune requête ne doit demander product{…} ni customer{…}.
