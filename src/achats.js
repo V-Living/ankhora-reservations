@@ -7,7 +7,7 @@ const chiffres = (x) => String(x || '').replace(/\D/g, '');
 const numero = (x) => String(x || '').toUpperCase().replace(/^#/, '').replace(/\s+/g, '').trim();
 const slug = (x) => plat(x).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-const SOURCES = { ancien: 'Ancien stock', carbon: 'Carbon Living', ankhora: 'ankhora.care', equipe: 'Ajout équipe' };
+const SOURCES = { ancien: 'Ancien stock', carbon: 'Carbon Living', ankhora: 'ankhora.care', equipe: 'Ajout équipe', 'cadeau-carbon': 'Cadeau Carbon Living' };
 const STATUTS = { actif: 'Actif', rabais: 'Converti en rabais', expire: 'Échu', annule: 'Annulé' };
 
 const PARCOURS = [[/immersion/, 'ankhora-immersion'], [/\bvip\b/, 'parcours-alta-vip'], [/signature/, 'ankhora-signature'],

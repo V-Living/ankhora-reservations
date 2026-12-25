@@ -22,6 +22,7 @@ const RP = require('./rapport');
 const X = require('./xlsx');
 const ST = require('./stations');
 const PR = require('./prospects');
+const CD = require('./cadeaux');
 const ADDONS = { soin: 'ankhora-soin', nuit: 'ankhora-nuit' };
 // Empreinte de la clé du rapport (la clé elle-même n'est que dans la formule IMPORTDATA du Google Sheet)
 const CLE_RAPPORT_SHA256 = process.env.CLE_RAPPORT_SHA256 || '13cbd8309a3369b821a03621f32a9a7e396879feb52b4295b902f77b7527756a';
@@ -104,6 +105,7 @@ function createApp(db) {
 
   // ---------- Base de données des achats ----------
   const synchro = { carbon: null, ankhora: null };
+  let cadeauxVus = null; // V8.3 : dernier contact de la plateforme des ambassadrices
   const imports = new Map();
 
   const pillSource = (src) => `<span class="pill">${esc(AC.SOURCES[src] || src)}</span>`;
@@ -140,7 +142,8 @@ function createApp(db) {
       <p class="lbl">Base de données</p><h1>Tout ce qui a été acheté</h1>
       <p class="muted">L’ancien stock, la promo des fêtes sur Carbon Living et les commandes ankhora.care, au même endroit.</p>
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
-      <div class="card"><p class="lbl">Synchronisation Shopify · toute seule aux 15 minutes</p><ul class="muted" style="margin:0">${sync('ankhora', 'ankhora.care', shopify.ankhora)}${sync('carbon', 'Carbon Living', shopify.carbon)}</ul>
+      <div class="card"><p class="lbl">Synchronisation Shopify · toute seule aux 15 minutes</p><ul class="muted" style="margin:0">${sync('ankhora', 'ankhora.care', shopify.ankhora)}${sync('carbon', 'Carbon Living', shopify.carbon)}
+          <li>Cadeaux des kits Carbon Living : ${!CD.branche() ? '<span class="err">pas branché</span> <span class="muted">(variable vide dans Render : CLE_CADEAUX)</span>' : cadeauxVus ? `branché (${esc(cadeauxVus)})` : 'en attente du premier contact avec la plateforme des ambassadrices'}</li></ul>
         <p class="muted" style="margin-top:8px">Les achats les plus récents sont en haut. Les achats sans date (ancien stock importé) viennent à la fin.</p></div>
       <form method="get" action="/equipe/achats" class="card" style="display:flex;gap:10px;flex-wrap:wrap">
         <input name="q" type="search" value="${esc(q)}" placeholder="Commande (CL, AK, IDO…), nom, courriel, téléphone, groupe" style="flex:1;min-width:220px">
@@ -330,8 +333,8 @@ function createApp(db) {
       ${err ? `<p class="err">${esc(err)}</p>` : ''}
       <form method="post" action="/reserver" class="card">
         <p class="lbl">Votre commande</p><h3>Retrouvons votre parcours</h3>
-        <p class="muted">Entrez le numéro de votre commande (il commence par AK ou CL) et le courriel ou le téléphone donné lors de l’achat. Vous les trouverez dans votre courriel de confirmation.</p>
-        <label for="c">Numéro de commande</label><input id="c" name="commande" placeholder="AK1001" value="${esc(v.commande)}" required autocomplete="off">
+        <p class="muted">Entrez le numéro de votre commande (il commence par AK ou CL) ou votre code cadeau (il commence par KDO), et le courriel ou le téléphone donné lors de l’achat. Vous les trouverez dans votre courriel de confirmation.</p>
+        <label for="c">Numéro de commande ou code cadeau</label><input id="c" name="commande" placeholder="AK1001" value="${esc(v.commande)}" required autocomplete="off">
         <label for="m">Courriel ou téléphone</label><input id="m" name="courriel" type="text" value="${esc(v.courriel)}" required autocomplete="email">
         <button class="btn">Voir mon parcours</button>
       </form>
@@ -2466,6 +2469,21 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
         return res.end(fs.readFileSync(f));
       }
+      // V8.3 : cadeaux des kits Carbon Living. La clé est dans un en-tête, jamais dans l'adresse ; sans clé dans Render, tout est refusé.
+      if (p === '/api/carbon/cadeaux') {
+        const rep = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(o)); };
+        if (!CD.autorise(req.headers.authorization)) return rep(403, { erreur: CD.branche() ? 'Clé refusée.' : 'CLE_CADEAUX est vide dans Render, service ankhora-reservations.' });
+        cadeauxVus = new Date().toLocaleString('fr-CA', { timeZone: L.TZ, dateStyle: 'short', timeStyle: 'short' });
+        if (req.method === 'GET') return rep(200, { cadeaux: CD.etats(db) });
+        if (req.method !== 'POST') return rep(405, { erreur: 'Méthode refusée.' });
+        let d = '';
+        for await (const c of req) { d += c; if (d.length > 5000) return rep(413, { erreur: 'Trop gros.' }); }
+        try {
+          d = JSON.parse(d);
+          const r = d.action === 'annuler' ? CD.annuler(db, d.id) : CD.creer(db, d);
+          return r ? rep(200, r) : rep(404, { erreur: 'Cadeau introuvable.' });
+        } catch (e) { return rep(400, { erreur: e.message }); }
+      }
       // Rapport de gestion → système : le script du Google Sheet envoie chaque nuit Mensuel, Paie et le Journal (même clé que les CSV)
       if (p === '/api/rapport/feuille' && req.method === 'POST') {
         const cle = String(url.searchParams.get('cle') || '');
@@ -2588,7 +2606,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
             console.error(e); return send(res, 502, formCommande(`Nous n’arrivons pas à vérifier votre commande en ce moment. Réessayez, ou appelez-nous au ${PHONE}.`, f));
           }
         }
-        if (!cmd) return send(res, 404, formCommande('Nous ne trouvons pas cette commande avec ce courriel ou ce téléphone. Vérifiez le numéro (il commence par AK ou CL) et le courriel ou le téléphone donné lors de l’achat.', f));
+        if (!cmd) return send(res, 404, formCommande('Nous ne trouvons pas cette commande avec ce courriel ou ce téléphone. Vérifiez le numéro (il commence par AK ou CL, ou par KDO pour un cadeau) et le courriel ou le téléphone donné lors de l’achat.', f));
         if (cmd.carte) return send(res, 200, formCommande(`Ce numéro est une carte cadeau. Elle ne se réserve pas directement : elle s’applique en paiement sur le parcours de votre choix. Choisissez votre parcours sur ankhora.care ou appelez-nous au ${PHONE}, nous l’appliquerons pour vous.`, f));
         if (cmd.echu) return send(res, 200, formCommande(`La date limite pour réserver cette commande est passée.${cmd.credit ? ` Le montant payé (${cmd.credit.toFixed(2).replace('.', ',')} $)` : ' Le montant payé'} peut être appliqué en rabais sur un parcours à prix régulier (non cumulable avec une autre promotion). Appelez-nous au ${PHONE} pour en profiter.`, f));
         return redirect(res, '/reserver/commande?t=' + newToken(cmd));
@@ -3192,13 +3210,14 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           const max = db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM reservations WHERE source = 'client'`).get().m;
           const rows = depuis ? db.prepare(`SELECT id FROM reservations WHERE source = 'client' AND statut = 'confirmee' AND id > ? ORDER BY id DESC LIMIT 5`).all(depuis) : [];
           // V6.7 (Val, 17 déc.) : avis aussi pour chaque nouvel achat ankhora.care arrivé par la synchronisation Shopify
-          const maxAchat = db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM achats WHERE source = 'ankhora'`).get().m;
+          // V8.3 : et pour chaque cadeau d'une nouvelle ambassadrice Carbon Living
+          const maxAchat = db.prepare(`SELECT COALESCE(MAX(id), 0) m FROM achats WHERE source IN ('ankhora', 'cadeau-carbon')`).get().m;
           const depuisAchat = url.searchParams.has('achat') ? Number(url.searchParams.get('achat')) : null;
-          const achatsNv = depuisAchat === null || Number.isNaN(depuisAchat) ? [] : db.prepare(`SELECT numero, MAX(nom) nom, GROUP_CONCAT(COALESCE(libelle, produit), ' · ') libelles, MIN(date_achat) date_achat, MAX(id) id
-            FROM achats WHERE source = 'ankhora' AND id > ? GROUP BY numero ORDER BY MAX(id) DESC LIMIT 5`).all(depuisAchat);
+          const achatsNv = depuisAchat === null || Number.isNaN(depuisAchat) ? [] : db.prepare(`SELECT numero, MAX(nom) nom, GROUP_CONCAT(COALESCE(libelle, produit), ' · ') libelles, MIN(date_achat) date_achat, MAX(id) id, MAX(source) source
+            FROM achats WHERE source IN ('ankhora', 'cadeau-carbon') AND id > ? GROUP BY numero ORDER BY MAX(id) DESC LIMIT 5`).all(depuisAchat);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           return res.end(JSON.stringify({ max, nouvelles: rows.map((x) => A.details(db, x.id)), max_achat: maxAchat,
-            achats: achatsNv.map((a) => ({ numero: a.numero, nom: a.nom || '', achat: a.libelles || '', date: a.date_achat ? L.longDate(String(a.date_achat).slice(0, 10)) : '' })) }));
+            achats: achatsNv.map((a) => ({ numero: a.numero, cadeau: a.source === CD.SOURCE, nom: a.nom || '', achat: a.libelles || '', date: a.date_achat ? L.longDate(String(a.date_achat).slice(0, 10)) : '' })) }));
         }
         if (p === '/equipe/apercu') {
           // Aperçu de ce que voit le client, avec une commande fictive (rien n’est enregistré)

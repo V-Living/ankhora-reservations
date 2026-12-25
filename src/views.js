@@ -291,7 +291,7 @@ function voir(){var vu=lire(K),va=lire(K2);fetch('/equipe/nouveautes?depuis='+(v
     j.nouvelles.forEach(function(x){carte('/equipe?date='+x.date,'<small>Nouvelle réservation · '+txt(x.commande)+'</small><b>'+txt(x.nom_complet)+'</b><span>'+txt(x.parcours)+(x.etat?' · '+txt(x.etat):'')+'<br>'+txt(x.date_texte)+(x.espace?' · '+txt(x.espace):'')+(x.soins?'<br>Soin : '+txt(x.soins):'')+(x.repas?'<br>'+txt(x.repas):'')+'</span><em>Voir dans le tableau →</em>',K,j.max)});
     n+=j.nouvelles.length;ecrire(K,j.max)}
   if(va===null)ecrire(K2,j.max_achat||0);else if((j.achats||[]).length){
-    j.achats.forEach(function(x){carte('/equipe/achats?q='+encodeURIComponent(x.numero),'<small>Nouvel achat · '+txt(x.numero)+'</small><b>'+txt(x.nom)+'</b><span>'+txt(x.achat)+(x.date?'<br>Acheté le '+txt(x.date):'')+'</span><em>Voir l’achat →</em>',K2,j.max_achat)});
+    j.achats.forEach(function(x){carte('/equipe/achats?q='+encodeURIComponent(x.numero),'<small>'+(x.cadeau?'Cadeau d’une ambassadrice':'Nouvel achat')+' · '+txt(x.numero)+'</small><b>'+txt(x.nom)+'</b><span>'+txt(x.achat)+(x.date&&!x.cadeau?'<br>Acheté le '+txt(x.date):'')+'</span><em>Voir l’achat →</em>',K2,j.max_achat)});
     n+=j.achats.length;ecrire(K2,j.max_achat)}
   if(n)document.title='('+n+') '+titre;
 }).catch(function(){})}
