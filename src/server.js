@@ -118,7 +118,7 @@ function createApp(db) {
       <td><b>${esc(r.nom || '—')}</b><br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
       <td>${esc(r.libelle || r.produit_nom || '')}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${r.montant != null ? `<br><span class="muted">${r.montant.toFixed(2).replace('.', ',')} $${r.date_achat ? ' · ' + esc(r.date_achat) : ''}</span>` : r.date_achat ? `<br><span class="muted">${esc(r.date_achat)}</span>` : ''}</td>
       <td>${r.quantite - r.reste} / ${r.quantite}${r.utilise ? `<br><span class="muted">${r.utilise} déjà fait${r.utilise > 1 ? 's' : ''}</span>` : ''}${resv ? '<br>' + resv : ''}</td>
-      <td>${r.etape === 'a_reserver' && r.reservations.length ? `<span class="st st--reserve">Réservé</span><br><span class="st st--a_reserver" style="margin-top:4px">${r.reste} à réserver</span>` : `<span class="st st--${r.etape}">${esc(AC.ETAPES[r.etape])}</span>`}${r.echeance ? `<br><span class="muted">jusqu’au ${esc(r.echeance)}</span>` : ''}${r.rabais ? `<br><span class="muted">Rabais disponible : <b>${(r.rabais.reste).toFixed(2).replace('.', ',')} $</b> (${r.rabais.restant} journée${r.rabais.restant > 1 ? 's' : ''} sur ${r.rabais.total}${r.rabais.applique ? ', déjà appliqué ' + r.rabais.applique.toFixed(2).replace('.', ',') + ' $' : ''})</span>` : ''}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
+      <td>${r.etape === 'a_reserver' && r.reservations.length ? `<span class="st st--reserve">Réservé</span><br><span class="st st--a_reserver" style="margin-top:4px">${r.reste} à réserver</span>` : `<span class="st st--${r.etape}">${esc(AC.ETAPES[r.etape])}</span>`}${r.echeance ? `<br><span class="muted">jusqu’au ${esc(r.echeance)}</span>` : ''}${r.solde && r.solde.versements ? `<br><span class="${r.solde.versements.retard ? 'err' : 'muted'}">Versements ${r.solde.versements.recus} sur ${r.solde.versements.total}${r.solde.versements.retard ? ' · en retard : réservations en pause' : r.solde.versements.attendu ? ' · prochain vers le ' + esc(r.solde.versements.attendu) : ''}</span>` : ''}${r.rabais ? `<br><span class="muted">Rabais disponible : <b>${(r.rabais.reste).toFixed(2).replace('.', ',')} $</b> (${r.rabais.restant} journée${r.rabais.restant > 1 ? 's' : ''} sur ${r.rabais.total}${r.rabais.applique ? ', déjà appliqué ' + r.rabais.applique.toFixed(2).replace('.', ',') + ' $' : ''})</span>` : ''}${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ''}</td>
       <td>${r.etape === 'a_reserver' && r.produit !== 'carte-cadeau' ? `<a class="btn btn--line btn--sm" href="${lien}" target="_blank">Réserver</a>` : r.produit === 'carte-cadeau' && r.etape === 'a_reserver' ? '<span class="pill pill--e">Carte à utiliser à la caisse</span>' : ''}
         <details class="gerer"><summary>Gérer</summary><form method="post" action="/equipe/achats/modifier">
           <input type="hidden" name="id" value="${r.id}"><input type="hidden" name="retour" value="${esc(retour)}">
@@ -455,7 +455,8 @@ function createApp(db) {
     return page(confirme ? 'C’est confirmé' : 'Votre parcours', `
       ${msg ? `<p class="ok">${msg}</p>` : ''}
       ${recap || ''}
-      ${items || `<p class="card">Cette commande ne contient pas de parcours à réserver en ligne. Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p>`}
+      ${cmd.enAttente ? `<p class="err">Un versement de votre forfait est en attente : les nouvelles réservations sont en pause jusqu’à ce qu’il passe. Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p>` : ''}
+      ${items || (cmd.enAttente ? '' : `<p class="card">Cette commande ne contient pas de parcours à réserver en ligne. Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p>`)}
       ${confirme ? `<div class="card"><p class="lbl">Avant votre visite</p><p>Vous recevrez un rappel quelques jours avant votre venue. Pour déplacer votre date, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelez-nous au <a href="tel:+14503240369">${PHONE}</a>, au moins 72 heures à l’avance.</p></div>` : ''}
       <p class="muted" style="margin-top:18px">Tous vos forfaits et vos visites, au même endroit : <a href="/mon-espace">Mon espace</a>.</p>`,
     { hero, etape: confirme ? 4 : 1 });
@@ -467,7 +468,7 @@ function createApp(db) {
     if (x.reste < 2 || x.l.perso) return '';
     return `<p class="lbl" id="lbl-pers">Pour combien de personnes, à cette date ?</p><fieldset class="card cl-etats" aria-labelledby="lbl-pers">
       ${Array.from({ length: x.reste }, (_, k) => k + 1).map((n) => `<label class="cl-etat"><input type="radio" name="personnes" value="${n}" required${Number(val) === n ? ' checked' : ''}> ${n === 1 ? '1 personne' : `${n} personnes, la même journée`}</label>`).join('')}
-      <p class="muted">${x.l.droit && x.l.droit.genre === 'momentum' ? `Votre carte Momentum permet ${x.reste} visite${x.reste > 1 ? 's' : ''} de ce type. Chaque personne utilise ${x.l.droit.cout} station${x.l.droit.cout > 1 ? 's' : ''}.` : `Votre achat compte ${x.reste} parcours à réserver. Les parcours non utilisés ici pourront être réservés à une autre date.`}</p></fieldset>`;
+      <p class="muted">${x.l.droit && x.l.droit.collees ? `Il reste ${x.reste} station${x.reste > 1 ? 's' : ''} sur votre carte Momentum. Chaque personne utilise 1 station par Découverte, ou 2 si elle colle deux Découvertes.` : x.l.droit && x.l.droit.genre === 'momentum' ? `Votre carte Momentum permet ${x.reste} visite${x.reste > 1 ? 's' : ''} de ce type. Chaque personne utilise ${x.l.droit.cout} station${x.l.droit.cout > 1 ? 's' : ''}.` : `Votre achat compte ${x.reste} parcours à réserver. Les parcours non utilisés ici pourront être réservés à une autre date.`}</p></fieldset>`;
   }
   function pageDate(t, x, err, etatChoisi, persChoisi) {
     const cal = L.calendrier(db, x.p.handle, x.espace, x.nuit);
@@ -514,7 +515,17 @@ function createApp(db) {
     return `<div class="card"><p class="lbl">${bloc ? 'Votre bloc' : 'Votre heure d’arrivée'}</p><h3>${bloc ? 'Le matin ou l’après-midi ?' : 'À quelle heure venez-vous ?'}</h3>
       <div class="cl-etats" style="margin-top:10px">${pl.map((q) => q.reste >= np
         ? `<label class="cl-etat"><input type="radio" name="plage" value="${esc(q.nom)}" required${f.plage === q.nom ? ' checked' : ''}> ${esc(q.nom)}</label>`
-        : `<label class="cl-etat" style="opacity:.45"><input type="radio" disabled> ${esc(q.nom)} · complet</label>`).join('')}</div></div>`;
+        : `<label class="cl-etat" style="opacity:.45"><input type="radio" disabled> ${esc(q.nom)} · complet</label>`).join('')}</div>
+      ${x.l.droit && x.l.droit.collees ? (() => {
+        const paires = pairesLibres(date, np).filter(() => x.reste >= 2 * np);
+        return paires.length ? `<p class="lbl" style="margin-top:14px">Ou deux Découvertes collées, une après l’autre</p><div class="cl-etats">${paires.map((n) => `<label class="cl-etat"><input type="radio" name="plage" value="${esc(n)}" required${f.plage === n ? ' checked' : ''}> ${esc(n)}</label>`).join('')}</div>
+          <p class="muted">Deux Découvertes collées utilisent 2 stations de votre carte par personne.</p>` : '';
+      })() : ''}</div>`;
+  }
+  /** V8.8 : paires d'heures qui se suivent, avec assez de places aux deux heures */
+  function pairesLibres(date, np) {
+    const pl = L.plages(db, 'ankhora-decouverte', date);
+    return L.pairesDecouverte(db).filter((n) => n.split(' et ').every((h) => { const q = pl.find((y) => y.nom === h); return q && q.reste >= np; }));
   }
   // V8.5 (Val, 25 déc. 2026) : le petit-déjeuner est inclus dans l'Immersion seulement. Avec un soin nocturne seul ou ajouté, il se prend en sus.
   function dejInclus() {
@@ -527,7 +538,7 @@ function createApp(db) {
     const r = db.prepare('SELECT r.*, e.nom espace_nom FROM reservations r LEFT JOIN espaces e ON e.id = r.espace_id WHERE r.id = ?').get(id);
     if (!r) return '';
     const li = [];
-    if (r.plage) li.push(`Arrivée : ${esc(r.plage)}`);
+    if (r.plage) li.push(`Arrivée : ${esc(r.plage)}${Number(r.stations) === 2 ? ' (2 Découvertes collées)' : ''}`);
     for (const x of R.deReservation(db, id).filter((y) => y.moment !== 'dejeuner')) li.push(`${esc(nomMoment(x.moment))} : ${esc(x.choix)}${x.quantite > 1 ? ' × ' + x.quantite : ''}`);
     if (r.espace_nom) li.push(`Soin nocturne d’intégration · ${esc(r.espace_nom)}, le soir de votre visite. Départ le lendemain au plus tard à ${esc(settings(db).heure_depart_immersion)}.`);
     const dej = R.deReservation(db, id).find((y) => y.moment === 'dejeuner');
@@ -678,7 +689,7 @@ function createApp(db) {
       ${rows.map((r) => `<tr><td>${esc(heureLocale(r.quand))}</td><td>${esc(r.qui)}<br><span class="muted">${esc((AU.ROLES[r.role] || {}).nom || '')}</span></td><td>${esc(r.action)}</td><td class="muted">${esc(r.detail || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">Rien encore.</td></tr>'}
       </tbody></table><p class="muted">Les 300 dernières actions.</p>`, { equipe: true });
   }
-  function toutesPlages() { return [...new Set(Object.values(settings(db).plages || {}).flat())]; }
+  function toutesPlages() { return [...new Set([...Object.values(settings(db).plages || {}).flat(), ...L.pairesDecouverte(db)])]; }
   const selPlage = (val) => `<div><label>Heure ou bloc</label><select name="plage"><option value="">—</option>${toutesPlages().map((x) => `<option${x === val ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></div>`;
   // ---------- Inventaire des plats ----------
   function pageInventaire(ok) {
@@ -1431,7 +1442,7 @@ function createApp(db) {
     const ouverts = joursOuvertsDe(jours);
     const rows = db.prepare(`SELECT r.date, r.produit, r.personnes, p.nom produit_nom, p.compte_place FROM reservations r JOIN produits p ON p.handle = r.produit
       WHERE r.statut = 'confirmee' AND p.compte_place = 1 AND r.date >= ? AND r.date <= ?`).all(jours[0], jours[29]);
-    const groupe = (r) => { const pr = ST.PROFONDEUR[r.produit]; if (pr) return ST.NOM_PROF[pr]; if (/momentum|living/.test(r.produit)) return 'Momentum et Living'; if (/^ancien-/.test(r.produit)) return 'Anciens forfaits'; return 'Autres'; };
+    const groupe = (r) => { const pr = ST.PROFONDEUR[r.produit]; if (pr) return ST.NOM_PROF[pr]; if (/momentum|living|elevation/.test(r.produit)) return 'Momentum et Living'; if (/^ancien-/.test(r.produit)) return 'Anciens forfaits'; return 'Autres'; };
     const ordre = ['Découverte', 'Exploration', 'Signature', 'Immersion', 'VIP', 'Momentum et Living', 'Anciens forfaits', 'Autres'];
     const t = {}; for (const r of rows) { const g = groupe(r); t[g] = t[g] || {}; t[g][r.date] = (t[g][r.date] || 0) + (r.personnes || 1); }
     const parJour = (d) => ordre.reduce((s, g) => s + ((t[g] || {})[d] || 0), 0);
@@ -1514,7 +1525,7 @@ function createApp(db) {
   const ETATS_LISTE = ['Clarté mentale', 'Recharge & Vitalité', 'Calme & Régulation', 'Ancrage & Équilibre', 'Optimisation & Performance'];
   function champsProfondeurEtat(produits, produitChoisi, etatChoisi) {
     const nouv = ['ankhora-decouverte', 'ankhora-exploration', 'ankhora-signature', 'ankhora-immersion', 'parcours-alta-vip'];
-    const visites = ['ankhora-momentum', 'ankhora-living', 'soin-seul', 'ankhora-soin', 'nuit-seule'];
+    const visites = ['ankhora-momentum', 'ankhora-living', 'ankhora-elevation', 'soin-seul', 'ankhora-soin', 'nuit-seule'];
     const o = (p) => `<option value="${esc(p.handle)}" ${p.handle === produitChoisi ? 'selected' : ''}>${esc(p.nom)}</option>`;
     const par = (hs) => hs.map((h) => produits.find((p) => p.handle === h)).filter(Boolean);
     const anciens = produits.filter((p) => !nouv.includes(p.handle) && !visites.includes(p.handle));
@@ -1554,6 +1565,7 @@ function createApp(db) {
     if (h === 'carte-cadeau') return { type: 'Carte cadeau', titre: 'Carte cadeau', stations: null };
     if (h === 'ankhora-momentum') return { type: 'Visite', titre: 'Momentum', stations: null };
     if (h === 'ankhora-living') return { type: 'Visite', titre: 'Living', stations: null };
+    if (h === 'ankhora-elevation') return { type: 'Visite', titre: 'Elevation', stations: null };
     const code = ST.codeAncien(h, r.produit_nom);
     const a = code && ST.ANCIENS[code];
     const st = a && a.st ? Object.keys(a.st).map((k) => ST.ST[k]) : null;
@@ -2077,6 +2089,7 @@ ${selPlage(r.plage)}
           <div><label>Heures Découverte (une par ligne)</label><textarea name="plages_decouverte" rows="5">${esc(((s.plages || {})['ankhora-decouverte'] || []).join('\n'))}</textarea></div>
           <div><label>Blocs Exploration (un par ligne)</label><textarea name="plages_exploration" rows="3">${esc(((s.plages || {})['ankhora-exploration'] || []).join('\n'))}</textarea></div>
           <div><label>Personnes max par heure ou bloc (0 = sans limite)</label><input type="number" name="max_par_plage" min="0" max="60" value="${Number(s.max_par_plage) || 0}"></div>
+          <div><label>Elevation : réservations max par mois (0 = sans limite)</label><input type="number" name="elevation_max_par_mois" min="0" max="24" value="${Number(s.elevation_max_par_mois) || 0}"></div>
           <div><label>Réservations ouvertes jusqu’à (jours)</label><input type="number" name="horizon" min="7" max="365" value="${s.horizon_jours}"></div>
           <div><label>Heure de départ Immersion</label><input name="depart" value="${esc(s.heure_depart_immersion)}"></div>
         </div>
@@ -2163,6 +2176,7 @@ ${selPlage(r.plage)}
       const lignes = (v) => String(v || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean).slice(0, 12);
       setSetting(db, 'plages', { ...(s.plages || {}), 'ankhora-decouverte': lignes(f.plages_decouverte), 'ankhora-exploration': lignes(f.plages_exploration) });
       setSetting(db, 'max_par_plage', Math.max(0, int(f.max_par_plage, 0)));
+      if (f.elevation_max_par_mois !== undefined) setSetting(db, 'elevation_max_par_mois', Math.min(24, Math.max(0, int(f.elevation_max_par_mois, 0))));
     }
     if (R.MOMENTS.some((m) => f['menu_' + m.k] !== undefined))
       setSetting(db, 'menu', Object.fromEntries(R.MOMENTS.map((m) => [m.k, String(f['menu_' + m.k] || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)])));
@@ -2343,12 +2357,17 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
   function carteAchat(a, apercu) {
     const ech = a.echeanceReelle ? `<p class="muted">${a.echu ? 'Date limite passée le' : 'À vivre au plus tard le'} ${esc(L.longDate(a.echeanceReelle))}</p>` : '';
     const btn = (txt) => (a.statut === 'actif' && !a.echu && a.reste > 0 ? `<a class="btn" href="/mon-espace/reserver?a=${a.id}"${apercu ? ' data-apercu="1"' : ''}>${txt}</a>` : '');
+    // V8.9 : paiement en versements : où on en est, et les réservations en attente si un versement est en retard
+    const vsTxt = (vs, momentum) => (!vs ? '' : vs.retard
+      ? `<p class="err">Un versement est en attente : vos nouvelles réservations sont en pause jusqu’à ce qu’il passe. Appelez-nous au ${PHONE} ou écrivez à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>.</p>`
+      : `<p class="muted">Versements : ${vs.recus} sur ${vs.total}${vs.attendu ? `, le prochain vers le ${esc(L.longDate(vs.attendu))}` : ''}.${momentum && !vs.complet ? ' Vos stations se débloquent à chaque versement.' : ''}</p>`);
+    if (a.solde && a.solde.versements && a.solde.versements.retard) a = { ...a, reste: 0 };
     if (a.genre === 'momentum') {
       const s = a.solde;
-      return `<div class="card"><p class="lbl">Momentum · carte partageable · ${esc(a.numero)}</p><h3>${s.total} stations</h3>
+      return `<div class="card"><p class="lbl">Momentum · carte partageable · ${esc(a.numero)}</p><h3>${s.total} stations</h3>${s.debloque < s.total ? `<p><b>${s.debloque} stations débloquées</b> sur ${s.total}</p>` : ''}${vsTxt(s.versements, true)}
         <div class="esp-barre"><i style="width:${Math.round((s.utilise / Math.max(1, s.total)) * 100)}%"></i></div>
         <p><b>${s.reste} station${s.reste > 1 ? 's' : ''} restante${s.reste > 1 ? 's' : ''}</b> · ${s.utilise} utilisée${s.utilise > 1 ? 's' : ''} ou réservée${s.utilise > 1 ? 's' : ''}</p>
-        <p class="muted">Une Découverte utilise 1 station, une Exploration 2, une Signature 4, par personne. Votre carte se partage avec un proche ou des invités.</p>
+        <p class="muted">${s.ancienneRegle ? 'Une Découverte utilise 1 station, une Exploration 2, une Signature 4, par personne.' : 'Votre carte se réserve en Découvertes : 1 station par personne, ou 2 Découvertes collées, une après l’autre (2 stations).'} Votre carte se partage avec un proche ou des invités.</p>
         ${ech}${btn('Réserver une visite')}</div>`;
     }
     if (a.genre === 'living') {
@@ -2356,8 +2375,15 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       const l = (k, nom) => `<div><span>${nom}</span><b>${c[k].reste}</b><span>restant${c[k].reste > 1 ? 's' : ''} sur ${c[k].total}</span></div>`;
       return `<div class="card"><p class="lbl">Living · abonnement annuel · ${esc(a.numero)}</p><h3>Ce qu’il vous reste cette année</h3>
         <div class="esp-kpi">${l('signature', 'Signatures')}${l('exploration', 'Explorations')}${l('coaching', 'Coachings 45 min')}</div>
-        <p class="muted">Pour réserver un coaching, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>.</p>
+        <p class="muted">Pour réserver un coaching, écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>.</p>${vsTxt(a.solde.versements)}
         ${ech}${btn('Réserver une Signature ou une Exploration')}</div>`;
+    }
+    if (a.genre === 'elevation') {
+      const c = a.solde.compteurs.exploration;
+      return `<div class="card"><p class="lbl">Elevation · abonnement annuel · ${esc(a.numero)}</p><h3>${c.reste} Exploration${c.reste > 1 ? 's' : ''} restante${c.reste > 1 ? 's' : ''} sur ${c.total}</h3>
+        <div class="esp-barre"><i style="width:${Math.round((c.utilise / Math.max(1, c.total)) * 100)}%"></i></div>
+        <p class="muted">Pour vous, une Exploration à la fois.${elevationMax() ? ` Jusqu’à ${elevationMax()} par mois.` : ''}</p>${vsTxt(a.solde.versements)}
+        ${ech}${btn('Réserver une Exploration')}</div>`;
     }
     const total = Math.max(0, a.quantite - a.utilise);
     return `<div class="card"><p class="lbl">${esc(a.produit_nom || 'Parcours')} · ${esc(a.numero)}</p><h3>${esc(a.libelle || 'Parcours')}</h3>
@@ -2438,14 +2464,17 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
   }
 
   // ---------- V6.2 : onglet Clients de l'équipe ----------
-  const TYPES_AJ = { stations: 'Stations Momentum', signature: 'Signature Living', exploration: 'Exploration Living', coaching: 'Coaching Living' };
+  const TYPES_AJ = { stations: 'Stations Momentum', signature: 'Signature Living', exploration: 'Exploration Living ou Elevation', coaching: 'Coaching Living' };
+  // V8.9 : Elevation, réservations par mois (0 = sans limite, seulement le rythme suggéré). Val choisit dans Réglages.
+  const elevationMax = () => Math.max(0, Number(settings(db).elevation_max_par_mois) || 0);
   function pageClients(q) {
     const rows = CL.chercher(db, q || '');
     const liste = rows.slice(0, 200);
     return page('Clients', `<p class="lbl">Ventes</p><h1>Clients</h1>
       <p class="muted">Chaque cliente avec ses achats, ses visites et ce qui lui reste. ${rows.length} au total${q ? ' pour cette recherche' : ''}.</p>
       <form method="get" class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap"><div style="flex:1;min-width:220px"><label>Chercher</label><input name="q" value="${esc(q || '')}" placeholder="Nom, courriel ou téléphone"></div><button class="btn btn--line">Chercher</button>
-        ${AU.permis('admin', 'POST', '/equipe/clients/living') ? '<a class="btn btn--line" href="/equipe/clients/living">Contenu Living</a>' : ''}</form>
+        ${AU.permis('admin', 'POST', '/equipe/clients/living') ? '<a class="btn btn--line" href="/equipe/clients/living">Contenu Living</a>' : ''}
+        <a class="btn" href="/equipe/offre-fidelite">Offre fidélité 24 h</a></form>
       ${liste.length ? `<div class="tscroll"><table><thead><tr><th>Cliente</th><th>Achats</th><th>Visites</th><th>Dernière activité</th><th>Mon espace</th></tr></thead><tbody>
         ${liste.map((g) => `<tr><td><a href="/equipe/clients/fiche?k=${encodeURIComponent(g.cle)}"><b>${esc(g.nom || '—')}</b></a><br><span class="muted">${esc(g.courriel)} ${esc(g.telephone || '')}</span></td>
           <td>${g.achats}</td><td>${g.visites}</td><td>${esc(g.derniere || '—')}</td><td>${g.compte ? '<span class="pill pill--e">Compte créé</span>' : '<span class="muted">—</span>'}</td></tr>`).join('')}
@@ -2457,18 +2486,21 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
     const compte = d.courriel ? CL.parCourriel(db, d.courriel) : null;
     const etat = (a) => (a.statut === 'annule' ? 'Annulé' : a.statut === 'rabais' ? 'Converti en rabais' : a.echu ? 'Échu' : a.reste > 0 ? 'À réserver' : 'Tout réservé');
     const reste = (a) => {
-      if (a.genre === 'momentum') return `${a.solde.reste} station${a.solde.reste > 1 ? 's' : ''} sur ${a.solde.total}`;
-      if (a.genre === 'living') { const c = a.solde.compteurs; return `Signatures ${c.signature.reste}/${c.signature.total} · Explorations ${c.exploration.reste}/${c.exploration.total} · Coachings ${c.coaching.reste}/${c.coaching.total}`; }
+      const vs = a.solde && a.solde.versements;
+      const vt = vs ? ` · versements ${vs.recus}/${vs.total}${vs.retard ? ' · EN RETARD, réservations en pause' : vs.attendu ? ', prochain vers le ' + vs.attendu : ''}` : '';
+      if (a.genre === 'momentum') return `${a.solde.reste} station${a.solde.reste > 1 ? 's' : ''} sur ${a.solde.total}${a.solde.debloque < a.solde.total ? ` (${a.solde.debloque} débloquées)` : ''}${vt}`;
+      if (a.genre === 'elevation') { const c = a.solde.compteurs.exploration; return `Explorations ${c.reste}/${c.total}${vt}`; }
+      if (a.genre === 'living') { const c = a.solde.compteurs; return `Signatures ${c.signature.reste}/${c.signature.total} · Explorations ${c.exploration.reste}/${c.exploration.total} · Coachings ${c.coaching.reste}/${c.coaching.total}${vt}`; }
       if (a.genre === 'carte') return 'Carte cadeau';
       return `${a.reste} sur ${Math.max(0, a.quantite - a.utilise)}`;
     };
-    const ajustables = d.achats.filter((a) => ['momentum', 'living'].includes(a.genre) && a.statut === 'actif');
+    const ajustables = d.achats.filter((a) => ['momentum', 'living', 'elevation'].includes(a.genre) && a.statut === 'actif');
     const histoAj = ajustables.flatMap((a) => a.solde.ajustements.map((c) => ({ ...c, numero: a.numero })));
     return page('Cliente', `<p><a href="/equipe/clients">← Clients</a></p><p class="lbl">Cliente</p><h1>${esc(d.nom || 'Sans nom')}</h1>
       ${ok ? `<p class="ok">${esc(ok)}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
       <div class="card"><dl class="dl">${d.courriel ? `<div><dt>Courriel</dt><dd>${esc(d.courriel)}</dd></div>` : ''}${d.telephone ? `<div><dt>Téléphone</dt><dd>${esc(d.telephone)}</dd></div>` : ''}
         <div><dt>Total acheté</dt><dd>${esc(argent(d.total))}</dd></div><div><dt>Mon espace</dt><dd>${compte && compte.hash ? `Compte créé${compte.derniere_connexion ? ', dernière connexion ' + esc(compte.derniere_connexion.slice(0, 10)) : ''}` : 'Pas encore de compte'}</dd></div></dl>
-        <p style="margin-top:14px"><a class="btn" href="/equipe/clients/voir?k=${encodeURIComponent(k)}">Voir ce que la cliente voit</a></p></div>
+        <p style="margin-top:14px"><a class="btn" href="/equipe/clients/voir?k=${encodeURIComponent(k)}">Voir ce que la cliente voit</a>${d.courriel ? ` <a class="btn btn--line" href="/equipe/offre-fidelite?${new URLSearchParams({ nom: d.nom || '', courriel: d.courriel })}">Offre fidélité 24 h</a>` : ''}</p></div>
       <h2>Achats et ce qui reste</h2>
       <div class="tscroll"><table><thead><tr><th>Date</th><th>Commande</th><th>Achat</th><th>Reste</th><th>État</th><th>Échéance</th></tr></thead><tbody>
         ${d.achats.map((a) => `<tr><td>${esc(a.date_achat || '—')}</td><td>${esc(a.numero)}</td><td>${esc(a.libelle || a.produit_nom || '—')}${a.montant ? `<br><span class="muted">${esc(argent(a.montant))}</span>` : ''}</td><td>${esc(reste(a))}</td><td>${etat(a)}</td><td>${esc(a.echeanceReelle || '—')}</td></tr>`).join('')}
@@ -2476,7 +2508,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       ${ajustables.length ? `<h2>Poinçonner ou corriger</h2>
         <form method="post" action="/equipe/clients/ajuster" class="card"><input type="hidden" name="k" value="${esc(k)}">
           <p class="muted">Pour une visite vécue sans réservation en ligne, un coaching donné ou une correction. Un nombre négatif redonne des stations ou des visites.</p>
-          <div class="row2"><div><label>Forfait</label><select name="achat">${ajustables.map((a) => `<option value="${a.id}">${esc(a.numero)} · ${a.genre === 'momentum' ? 'Momentum' : 'Living'}</option>`).join('')}</select></div>
+          <div class="row2"><div><label>Forfait</label><select name="achat">${ajustables.map((a) => `<option value="${a.id}">${esc(a.numero)} · ${a.genre === 'momentum' ? 'Momentum' : CL.NOM_FORFAIT[a.genre]}</option>`).join('')}</select></div>
           <div><label>Quoi</label><select name="type">${Object.entries(TYPES_AJ).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></div></div>
           <div class="row2"><div><label>Nombre</label><input name="quantite" type="number" value="1" step="1"></div><div><label>Note</label><input name="note" maxlength="300" placeholder="Ex. : Signature du 20 décembre avec son conjoint"></div></div>
           <button class="btn">Enregistrer</button></form>
@@ -2490,6 +2522,89 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
   }
   // ---------- V6.6 : envoyer un courriel à une cliente, depuis sa fiche ----------
   const MODELES_MANUELS = { apres_achat: 'Après l’achat · Comment réserver', libre: 'Message libre' };
+  // ---------- V9.0 (Val, 26 déc. 2026) : offre fidélité de 24 heures ----------
+  // Une cliente hésite après son parcours : l'équipe lui envoie un lien personnel au prix fidélité (15 %), bon une seule fois, qui s'éteint
+  // seul après 24 heures. Le lien passe par le tableau (/offre/…), qui l'éteint à l'heure dite ; le code Shopify derrière finit à la même heure,
+  // ne sert qu'une fois, seulement pour cette variante et en un seul paiement (jamais en versements).
+  const OFFRES_FIDELITE = [
+    { k: 'momentum10', nom: 'la carte Momentum de 10 stations', court: 'Momentum · 10 stations', handle: 'ankhora-momentum', variante: '10 stations' },
+    { k: 'momentum20', nom: 'la carte Momentum de 20 stations', court: 'Momentum · 20 stations', handle: 'ankhora-momentum', variante: '20 stations' },
+    { k: 'momentum40', nom: 'la carte Momentum de 40 stations', court: 'Momentum · 40 stations', handle: 'ankhora-momentum', variante: '40 stations' },
+    { k: 'elevation', nom: 'l’abonnement Elevation, 24 Explorations par année', court: 'Elevation · 24 Explorations', handle: 'ankhora-elevation', variante: '' },
+    { k: 'living', nom: 'l’abonnement Living', court: 'Living · l’abonnement annuel', handle: 'ankhora-living', variante: '' },
+  ];
+  const FIDELITE = 0.15;
+  const HEURES_OFFRE = 24;
+  const finTexte = (iso) => new Intl.DateTimeFormat('fr-CA', { timeZone: L.TZ || 'America/Toronto', weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
+  const prixFid = (p) => Math.round(p * (1 - FIDELITE) * 100) / 100;
+  const dol = (n) => (Math.round(Number(n) * 100) / 100).toLocaleString('fr-CA', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 }) + '\u00a0$';
+  /** La variante en vente sur ankhora.care (en un paiement) : son id et son prix régulier, lus sur la page publique du produit */
+  async function varianteOffre(o) {
+    const v = await shopify.prixPublics(o.handle);
+    if (!v) return null;
+    return v.find((x) => (o.variante ? x.titre === o.variante : x.titre === '' || /une fois/i.test(x.titre))) || (o.variante ? null : v[0]) || null;
+  }
+  function etatOffre(x) {
+    if (x.utilisee_le) return { t: `Utilisée${x.numero ? ' · ' + x.numero : ''}`, c: 'st--reserve' };
+    if (x.retiree_le) return { t: 'Retirée', c: 'st--annule' };
+    if (new Date(x.expire_le) <= new Date()) return { t: 'Terminée', c: 'st--expire' };
+    return { t: `Active jusqu’au ${finTexte(x.expire_le)}`, c: 'st--a_reserver' };
+  }
+  function pageOffreFidelite(f = {}, { msg, err, apercu } = {}) {
+    const liste = db.prepare('SELECT * FROM offres_fidelite ORDER BY id DESC LIMIT 30').all();
+    const o = OFFRES_FIDELITE.find((x) => x.k === f.offre);
+    return page('Clients', `<p><a href="/equipe/clients">← Clients</a></p><p class="lbl">Ventes</p><h1>Offre fidélité · 24 heures</h1>
+      ${msg ? `<p class="ok">${msg}</p>` : ''}${err ? `<p class="err">${esc(err)}</p>` : ''}
+      <form method="post" action="/equipe/offre-fidelite" class="card" id="offre"><input type="hidden" name="etape" value="${apercu ? 'envoyer' : 'apercu'}">
+        <p class="muted">Pour une cliente qui hésite après son parcours. Elle reçoit par courriel un lien personnel au prix fidélité (15 % de rabais, en un seul paiement). Le lien fonctionne une seule fois et s’éteint seul ${HEURES_OFFRE} heures après l’envoi.</p>
+        <div class="row2"><div><label>Nom de la cliente</label><input name="nom" required value="${esc(f.nom || '')}"${apercu ? ' readonly' : ''}></div>
+          <div><label>Courriel</label><input name="courriel" type="email" required value="${esc(f.courriel || '')}"${apercu ? ' readonly' : ''}></div>
+          <div><label>Abonnement offert</label><select name="offre" required${apercu ? ' disabled' : ''}><option value="">Choisissez…</option>${OFFRES_FIDELITE.map((x) => `<option value="${x.k}"${f.offre === x.k ? ' selected' : ''}>${esc(x.court)}</option>`).join('')}</select>${apercu ? `<input type="hidden" name="offre" value="${esc(f.offre)}">` : ''}</div></div>
+        ${apercu ? `<div class="card" style="margin-top:14px"><p class="lbl">Le courriel qu’elle recevra</p><p><b>${esc(apercu.sujet)}</b></p>
+          <iframe sandbox="" class="of-apercu" srcdoc="${esc(C.document(apercu.sujet, apercu.html))}" title="Aperçu du courriel" style="display:block;width:100%;height:960px;border:1px solid #C9BBA8;border-radius:12px;background:#ECE4D7"></iframe>
+          <p class="muted">Le texte se modifie dans l’onglet Courriels, modèle « Offre fidélité · 24 heures ».</p></div>
+          <button class="btn">Envoyer l’offre à ${esc(f.courriel)}</button> <a class="btn btn--line" href="/equipe/offre-fidelite?${new URLSearchParams({ nom: f.nom || '', courriel: f.courriel || '', offre: f.offre || '' })}">Changer</a>`
+        : '<button class="btn">Voir le courriel avant d’envoyer</button>'}</form>
+      <h2>Offres envoyées</h2>
+      ${liste.length ? `<div class="tscroll"><table><thead><tr><th>Envoyée</th><th>Cliente</th><th>Abonnement</th><th>Prix</th><th>État</th><th></th></tr></thead><tbody>
+        ${liste.map((x) => { const e = etatOffre(x); return `<tr><td>${esc(finTexte(x.cree_le))}${x.cree_par ? `<br><span class="muted">par ${esc(x.cree_par)}</span>` : ''}</td><td><b>${esc(x.nom || '—')}</b><br><span class="muted">${esc(x.courriel)}</span>${x.envoye ? '' : '<br><span class="err">Courriel non parti</span>'}</td>
+          <td>${esc(x.libelle || x.offre)}</td><td>${dol(x.prix)}<br><span class="muted">au lieu de ${dol(x.prix_regulier)}</span></td><td><span class="st ${e.c}">${esc(e.t)}</span></td>
+          <td>${e.c === 'st--a_reserver' ? `<form method="post" action="/equipe/offre-fidelite/retirer"><input type="hidden" name="id" value="${x.id}"><button class="btn btn--line btn--sm">Retirer</button></form>${x.envoye ? '' : `<span class="muted">Lien : ${esc(BASE_URL())}/offre/${esc(x.jeton)}</span>`}` : ''}</td></tr>`; }).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucune offre envoyée pour l’instant.</p>'}`, { equipe: true });
+  }
+  async function apercuOffre(f) {
+    const o = OFFRES_FIDELITE.find((x) => x.k === f.offre);
+    if (!o) throw new Error('Choisissez l’abonnement offert.');
+    if (!String(f.nom || '').trim()) throw new Error('Écrivez le nom de la cliente.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(f.courriel || '').trim())) throw new Error('Écrivez le courriel de la cliente.');
+    const v = await varianteOffre(o);
+    if (!v) throw new Error(`${o.court} n’est pas en vente sur ankhora.care en ce moment : le lien ne pourrait pas fonctionner. Le produit doit être actif dans la boutique en ligne.`);
+    const fin = new Date(Date.now() + HEURES_OFFRE * 3600e3).toISOString();
+    const vals = (lien) => ({ prenom: String(f.nom).trim().split(/\s+/)[0], abonnement: o.nom, prix: dol(prixFid(v.prix)), prix_regulier: dol(v.prix), fin: finTexte(fin), lien_offre: lien });
+    return { o, v, fin, vals };
+  }
+  async function envoyerOffre(f, qui) {
+    const { o, v, fin, vals } = await apercuOffre(f);
+    if (process.env.NODE_ENV !== 'test' && !shopify.configured()) throw new Error('Shopify n’est pas branché au tableau.');
+    const jeton = crypto.randomBytes(18).toString('base64url');
+    const code = 'AKF-' + crypto.randomBytes(5).toString('hex').toUpperCase();
+    const debut = new Date().toISOString();
+    let discountId;
+    try {
+      discountId = await shopify.creerCodeFidelite({ variantId: v.id, code, titre: `Offre fidélité 24 h · ${String(f.nom).trim()} · ${o.court}`, debut, fin, pourcentage: FIDELITE });
+    } catch (e) {
+      throw new Error(/write_discounts|access denied/i.test(e.message) ? 'Shopify refuse de créer le code : l’app « Ankhora Réservations » n’a pas encore la permission write_discounts (voir les étapes de la V9.0).' : 'Shopify a refusé le code : ' + e.message);
+    }
+    const courriel = String(f.courriel).trim().toLowerCase();
+    const info = db.prepare(`INSERT INTO offres_fidelite (jeton, nom, courriel, offre, libelle, variant_id, code, discount_id, prix, prix_regulier, cree_le, expire_le, cree_par)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(jeton, String(f.nom).trim(), courriel, o.k, o.court, String(v.id), code, discountId || null, prixFid(v.prix), v.prix, debut, fin, qui || null);
+    const id = Number(info.lastInsertRowid);
+    const c = C.special(db, 'offre_fidelite', vals(`${BASE_URL()}/offre/${jeton}`));
+    const ok = await A.envoyerClient(courriel, 'offre-fidelite-' + id, c);
+    if (ok) db.prepare('UPDATE offres_fidelite SET envoye = 1 WHERE id = ?').run(id);
+    return { id, ok, fin, jeton };
+  }
+
   function blocCourrielClient(k, d) {
     const numeros = [...new Set(d.achats.map((a) => a.numero).filter(Boolean))];
     const h = E.historique(db, d.courriel);
@@ -2742,6 +2857,15 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(csv(out));
       }
+      // V9.0 : lien de l'offre fidélité. Il mène au paiement avec le code tant qu'il est actif ; après, il s'éteint.
+      if (p.startsWith('/offre/')) {
+        const x = db.prepare('SELECT * FROM offres_fidelite WHERE jeton = ?').get(p.slice(7));
+        const fini = (t) => send(res, 410, page('Offre fidélité', `<div class="card"><h2>${t}</h2><p>Vous voulez en parler ? Appelez-nous au <a href="tel:+14503240369">${PHONE}</a> ou écrivez à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>. Ça nous fera plaisir.</p></div>`, { hero: { img: photoEtat(null), eyebrow: 'Ankhora', title: 'Offre fidélité', sub: '' } }));
+        if (!x) return fini('Ce lien n’existe pas.');
+        if (x.utilisee_le) return fini('Cette offre a déjà été utilisée. Merci !');
+        if (x.retiree_le || new Date(x.expire_le) <= new Date()) return fini(`Cette offre a pris fin le ${esc(finTexte(x.expire_le))}.`);
+        return redirect(res, `https://ankhora.care/cart/${encodeURIComponent(x.variant_id)}:1?${new URLSearchParams({ discount: x.code, 'checkout[email]': x.courriel })}`);
+      }
       if (p === '/r') {
         const c = AC.numero(url.searchParams.get('c')) || null;
         const sig = String(url.searchParams.get('s') || '').toLowerCase();
@@ -2813,7 +2937,10 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         const menu = R.menu(db);
         if (choix.some((m) => Array.from({ length: np }, (_, k) => f[`repas_${m}_${k}`]).some((c) => !(menu[m] || []).includes(c)))) return send(res, 400, pageRepasClient(f.t, x, f.date, 'Choisissez votre repas.', etat, f));
         const pl = L.plages(db, x.p.handle, f.date);
-        if (pl.length) {
+        const collees = Boolean(x.l.droit && x.l.droit.collees && f.plage && / et /.test(f.plage));
+        if (collees) {
+          if (!pairesLibres(f.date, np).includes(f.plage)) return send(res, 409, pageRepasClient(f.t, x, f.date, `${f.plage} n’est plus libre. Choisissez une autre heure.`, etat, f));
+        } else if (pl.length) {
           const q = pl.find((y) => y.nom === f.plage);
           if (!q) return send(res, 400, pageRepasClient(f.t, x, f.date, x.p.handle === 'ankhora-exploration' ? 'Choisissez votre bloc : le matin ou l’après-midi.' : 'Choisissez votre heure d’arrivée.', etat, f));
           if (q.reste < np) return send(res, 409, pageRepasClient(f.t, x, f.date, `${q.nom} est complet. Choisissez une autre heure.`, etat, f));
@@ -2822,13 +2949,21 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         if (!ex) return send(res, 400, pageRepasClient(f.t, x, f.date, 'Un de vos choix n’est pas valable. Vérifiez vos options.', etat, f));
         if (cmd.demo) return send(res, 200, pageCommande(f.t, cmd, `Aperçu : la réservation serait confirmée pour le <b>${esc(L.longDate(f.date))}</b>. Rien n’a été enregistré.`, true));
         // V6.2 : Momentum et Living, le solde a pu changer depuis l'ouverture de la page
-        if (x.l.droit && !CL.peutReserver(db, x.l.droit, np)) return send(res, 409, pageDate(f.t, x, x.l.droit.genre === 'momentum' ? 'Il ne reste plus assez de stations sur votre carte pour cette visite. Retournez à votre espace pour voir votre solde.' : 'Cette visite de votre Living est déjà réservée. Retournez à votre espace pour voir ce qui reste.', etat, np));
+        // V8.9 : Elevation, limite par mois si Val en a mis une dans Réglages
+        if (x.l.droit && x.l.droit.genre === 'elevation' && elevationMax()) {
+          const mois = f.date.slice(0, 7);
+          const dansMois = db.prepare("SELECT COUNT(*) n FROM reservations WHERE (ligne_id = ? OR ligne_id LIKE ?) AND statut IN ('confirmee', 'absent') AND substr(date, 1, 7) = ?").get(x.l.id.split(':')[0], x.l.id.split(':')[0] + ':%', mois).n;
+          if (dansMois >= elevationMax()) return send(res, 409, pageDate(f.t, x, `Votre Elevation compte ${elevationMax()} Exploration${elevationMax() > 1 ? 's' : ''} par mois, et ce mois-ci est complet. Choisissez une date dans un autre mois.`, etat, np));
+        }
+        if (x.l.droit) { const a0 = db.prepare('SELECT * FROM achats WHERE id = ?').get(x.l.droit.achat); const s0 = a0 && CL.solde(db, a0); if (s0 && s0.versements && s0.versements.retard) return send(res, 409, pageDate(f.t, x, `Un versement de votre forfait est en attente : les nouvelles réservations sont en pause. Appelez-nous au ${PHONE}.`, etat, np)); }
+        if (x.l.droit && !CL.peutReserver(db, x.l.droit, np, collees ? 2 : 1)) return send(res, 409, pageDate(f.t, x, x.l.droit.genre === 'momentum' ? 'Il ne reste plus assez de stations sur votre carte pour cette visite. Retournez à votre espace pour voir votre solde.' : 'Cette visite de votre Living est déjà réservée. Retournez à votre espace pour voir ce qui reste.', etat, np));
         const note = ex.lignes.length ? `À régler sur place : ${ex.lignes.join(' · ')} (total ${argent(ex.total)} avant taxes)` : null;
         const r = L.reserver(db, {
           date: f.date, produit: x.p.handle, etat, espaceNom: x.espace || ex.nuit || undefined, nuit: x.nuit || Boolean(ex.nuit), nom: cmd.nom, courriel: cmd.email,
           telephone: cmd.telephone, commande: cmd.name, ligne_id: x.l.id, quantite: x.l.quantite, personnes: np, source: 'client', note, plage: f.plage || null,
         });
         if (!r.ok) return send(res, 409, ex.nuit ? pageRepasClient(f.t, x, f.date, r.raison, etat, { ...f, nuit_ajout: '' }) : pageDate(f.t, x, r.raison, etat, np));
+        if (collees) db.prepare('UPDATE reservations SET stations = 2 WHERE id = ?').run(r.id);
         const items = choix.flatMap((m) => Array.from({ length: np }, (_, k) => ({ moment: m, choix: f[`repas_${m}_${k}`] }))).concat(ex.repas);
         // V8.4 : le petit-déjeuner n'est pas un choix (sa description vit dans Réglages › Menu) : on l'inscrit toujours sous le nom « Petit-déjeuner »
         // V8.5 : inclus seulement quand le parcours le comprend (Immersion) ; sinon il vient de ex.repas, choisi et payé en sus
@@ -3508,6 +3643,24 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         }
         // V6.2 : onglet Clients
         if (p === '/equipe/clients') return send(res, 200, pageClients(url.searchParams.get('q') || ''));
+        if (p === '/equipe/offre-fidelite' && req.method === 'GET') return send(res, 200, pageOffreFidelite(Object.fromEntries(url.searchParams), { msg: url.searchParams.get('ok') ? esc(url.searchParams.get('ok')) : null }));
+        if (p === '/equipe/offre-fidelite' && req.method === 'POST') {
+          const f = req._f || {};
+          try {
+            if (f.etape !== 'envoyer') { const x = await apercuOffre(f); return send(res, 200, pageOffreFidelite(f, { apercu: C.special(db, 'offre_fidelite', x.vals(`${BASE_URL()}/offre/…`)) })); }
+            const r = await envoyerOffre(f, moi && moi.nom ? String(moi.nom).split(' ')[0] : null);
+            const msg = r.ok ? `Offre envoyée à ${f.courriel}. Le lien fonctionne jusqu’au ${finTexte(r.fin)}.` : `L’offre est créée, mais le courriel n’est pas parti. Envoyez-lui ce lien vous-même : ${BASE_URL()}/offre/${r.jeton}`;
+            return redirect(res, '/equipe/offre-fidelite?ok=' + encodeURIComponent(msg));
+          } catch (e) { return send(res, 400, pageOffreFidelite(f, { err: e.message })); }
+        }
+        if (p === '/equipe/offre-fidelite/retirer' && req.method === 'POST') {
+          const x = db.prepare('SELECT * FROM offres_fidelite WHERE id = ?').get(Number((req._f || {}).id));
+          if (x && !x.utilisee_le && !x.retiree_le) {
+            try { if (x.discount_id) await shopify.retirerCodeFidelite(x.discount_id); } catch (e) { return send(res, 400, pageOffreFidelite({}, { err: 'Shopify n’a pas retiré le code : ' + e.message })); }
+            db.prepare("UPDATE offres_fidelite SET retiree_le = datetime('now') WHERE id = ?").run(x.id);
+          }
+          return redirect(res, '/equipe/offre-fidelite?ok=' + encodeURIComponent('Offre retirée : le lien ne fonctionne plus.'));
+        }
         if (p === '/equipe/clients/fiche') return send(res, 200, pageFicheClient(String(url.searchParams.get('k') || ''), url.searchParams.get('ok'), url.searchParams.get('err')));
         if (p === '/equipe/clients/voir') return send(res, 200, pageApercuClient(String(url.searchParams.get('k') || '')));
         if (p === '/equipe/clients/courriel') {

@@ -25,7 +25,7 @@ function categorie(l) {
   if (PARCOURS.test(h)) return 'Parcours';
   if (h === 'ankhora-soin' || /soin|cr[aâ]nio|neuro/.test(t) && !/nocturne/.test(t)) return 'Soins de bio-optimisation';
   if (h === 'ankhora-nuit' || /nocturne/.test(t)) return 'Soins nocturnes';
-  if (/momentum|living/.test(h + ' ' + t)) return 'Momentum et Living';
+  if (/momentum|living|elevation/.test(h + ' ' + t)) return 'Momentum et Living';
   if (/coffret/.test(h + ' ' + t)) return 'Coffrets cadeaux';
   if (/carte.cadeau|gift/.test(h + ' ' + t)) return 'Cartes cadeaux';
   if (/carbon/.test(v)) return 'Produits Carbon Living';

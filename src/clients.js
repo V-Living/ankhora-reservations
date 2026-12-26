@@ -3,6 +3,8 @@
 //   (le lien prouve que le courriel est à elle). Tous ses achats s'y rattachent par ce courriel.
 // - Momentum = carte partageable de 10, 20 ou 40 stations, poinçonnée à chaque visite
 //   (Découverte 1 station, Exploration 2, Signature 4, par personne).
+// - V8.8 (Val, 26 déc. 2026) : une carte Momentum achetée depuis la V8.8 réserve seulement des Découvertes, 1 station par personne,
+//   ou 2 Découvertes collées, une après l'autre (2 stations). Jamais une Exploration ni une Signature. Les cartes achetées avant gardent l'ancienne règle.
 // - Living = abonnement annuel personnel : 4 Signatures + 4 Explorations + 8 coachings de 45 min par année
 //   (Valérie, 16 déc. 2026 : « Living, c'est 4 Signatures, 4 Explorations »).
 // - Momentum et Living valent 12 mois après l'achat, sauf si l'équipe a mis une autre échéance.
@@ -24,11 +26,26 @@ function init(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, achat_id INTEGER NOT NULL, type TEXT NOT NULL, -- stations | signature | exploration | coaching
       quantite INTEGER NOT NULL, date TEXT NOT NULL, note TEXT, qui TEXT, cree_le TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE INDEX IF NOT EXISTS idx_conso_achat ON consommations(achat_id);`);
+  // V8.8 : stations utilisées par une réservation quand elles diffèrent du parcours (2 Découvertes collées = 2)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'stations'").get()) db.exec('ALTER TABLE reservations ADD COLUMN stations INTEGER');
+  // V8.8 : date de la nouvelle règle Momentum, écrite une seule fois (le jour où la version est mise en ligne)
+  if (!db.prepare("SELECT 1 FROM reglages WHERE cle = 'momentum_decouverte_depuis'").get()) db.prepare("INSERT INTO reglages (cle, valeur) VALUES ('momentum_decouverte_depuis', ?)").run(JSON.stringify(L.today()));
 }
+/** V8.8 : une carte Momentum achetée avant la nouvelle règle (ou sans date d'achat) garde Découverte, Exploration et Signature */
+function ancienneRegle(db, a) {
+  const r = db.prepare("SELECT valeur FROM reglages WHERE cle = 'momentum_decouverte_depuis'").get();
+  let depuis = null; try { depuis = r ? JSON.parse(r.valeur) : null; } catch { depuis = r && r.valeur; }
+  return !a.date_achat || !depuis || String(a.date_achat).slice(0, 10) < depuis;
+}
+const coutRes = (r) => (Number(r.stations) > 0 ? Number(r.stations) : COUT[r.produit] || 0);
 
 // ---------- Ce que contient chaque achat ----------
 const COUT = { 'ankhora-decouverte': 1, 'ankhora-exploration': 2, 'ankhora-signature': 4 };
 const LIVING = { signature: 4, exploration: 4, coaching: 8 };
+// V8.9 (Val, 26 déc. 2026) : Elevation = 24 Explorations par année, personnel, 12 mois
+const ELEVATION = { exploration: 24 };
+const FORFAITS = { living: LIVING, elevation: ELEVATION };
+const NOM_FORFAIT = { living: 'Living', elevation: 'Elevation' };
 const NOMS = { stations: 'stations', signature: 'Signatures', exploration: 'Explorations', coaching: 'coachings' };
 
 function genre(a) {
@@ -36,6 +53,7 @@ function genre(a) {
   if (a.produit === 'carte-cadeau') return 'carte';
   if (h.startsWith('ankhora-momentum') || a.produit === 'ankhora-momentum') return 'momentum';
   if (h.startsWith('ankhora-living') || a.produit === 'ankhora-living') return 'living';
+  if (h.startsWith('ankhora-elevation') || a.produit === 'ankhora-elevation') return 'elevation';
   return 'parcours';
 }
 function stationsCarte(a) {
@@ -45,7 +63,7 @@ function stationsCarte(a) {
 /** Échéance réelle : celle de l'équipe, sinon 12 mois après l'achat pour Momentum et Living */
 function echeance(a) {
   if (a.echeance) return a.echeance;
-  if (['momentum', 'living'].includes(genre(a)) && a.date_achat) return L.addDays(a.date_achat.slice(0, 10), 365);
+  if (['momentum', 'living', 'elevation'].includes(genre(a)) && a.date_achat) return L.addDays(a.date_achat.slice(0, 10), 365);
   return null;
 }
 /** Réservations rattachées à un achat Momentum ou Living (ligne de l'achat ou ses lignes Découverte, Exploration, Signature) */
@@ -55,6 +73,33 @@ function reservationsDe(db, a) {
 }
 const consos = (db, a) => db.prepare('SELECT * FROM consommations WHERE achat_id = ? ORDER BY date, id').all(a.id);
 
+/**
+ * V8.9 : paiement en versements (Appstle). Chaque versement est une nouvelle commande Shopify du même produit : elle s'ajoute à l'achat
+ * de départ (table versements), jamais comme un deuxième forfait. intervalle : lu dans le nom du plan (« dans 45 jours », « 45 et 90 jours »,
+ * « par mois », « 2, 4 et 6 mois »). En retard : le versement attendu n'est pas arrivé 10 jours après sa date (Appstle réessaie entre-temps).
+ */
+function intervallePlan(nom) {
+  const t = plat(nom);
+  if (/par mois/.test(t)) return { n: 1, unite: 'mois' };
+  const p = (t.match(/\(([^)]*)\)/) || [])[1] || t;
+  const n = (p.match(/(\d+)/) || [])[1];
+  if (!n) return null;
+  return { n: Number(n), unite: /mois/.test(p) ? 'mois' : /jour/.test(p) ? 'jours' : null };
+}
+const nbVersements = (nom) => { const m = plat(nom).match(/(\d+)\s*versements?/); return m ? Number(m[1]) : 0; };
+function ajouterMois(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); }
+function versements(db, a) {
+  const total = Number(a.versements) || 0;
+  if (total < 2) return null;
+  const recus = db.prepare('SELECT * FROM versements WHERE achat_id = ? ORDER BY date, id').all(a.id);
+  const it = intervallePlan(a.plan_nom);
+  const debut = (recus[0] && recus[0].date) || (a.date_achat || '').slice(0, 10);
+  let attendu = null;
+  if (recus.length < total && it && it.unite && debut) attendu = it.unite === 'mois' ? ajouterMois(debut, it.n * recus.length) : L.addDays(debut, it.n * recus.length);
+  const retard = Boolean(attendu && L.addDays(attendu, 10) < L.today());
+  return { total, recus: recus.length, liste: recus, attendu, retard, complet: recus.length >= total };
+}
+
 /** Soldes d'un achat Momentum ou Living. Une absence compte comme une visite faite (V5). */
 function solde(db, a) {
   const g = genre(a);
@@ -63,20 +108,24 @@ function solde(db, a) {
   const q = Math.max(1, Number(a.quantite) || 1);
   if (g === 'momentum') {
     const total = stationsCarte(a);
-    const parRes = res.reduce((t, r) => t + (COUT[r.produit] || 0) * Math.max(1, Number(r.personnes) || 1), 0);
+    const parRes = res.reduce((t, r) => t + coutRes(r) * Math.max(1, Number(r.personnes) || 1), 0);
     const ajust = aj.filter((c) => c.type === 'stations').reduce((t, c) => t + c.quantite, 0);
     const utilise = parRes + ajust + (Number(a.utilise) || 0);
-    return { genre: g, total, utilise, reste: Math.max(0, total - utilise), reservations: res, ajustements: aj };
+    // V8.9 : en versements, les stations se débloquent au fil des paiements (carte de 10 en 2 versements : 5, puis 10)
+    const vs = versements(db, a);
+    const debloque = vs && !vs.complet ? Math.floor((total * vs.recus) / vs.total) : total;
+    return { genre: g, total, debloque, utilise, reste: Math.max(0, debloque - utilise), reservations: res, ajustements: aj, ancienneRegle: ancienneRegle(db, a), versements: vs };
   }
-  if (g === 'living') {
-    const out = { genre: g, reservations: res, ajustements: aj, compteurs: {} };
-    for (const k of Object.keys(LIVING)) {
-      const total = LIVING[k] * q;
+  if (FORFAITS[g]) {
+    // V8.9 : Living et Elevation sont ouverts au complet dès le premier versement
+    const out = { genre: g, reservations: res, ajustements: aj, compteurs: {}, versements: versements(db, a) };
+    for (const k of Object.keys(FORFAITS[g])) {
+      const total = FORFAITS[g][k] * q;
       const parRes = k === 'coaching' ? 0 : res.filter((r) => r.produit === 'ankhora-' + k).length;
       const ajust = aj.filter((c) => c.type === k).reduce((t, c) => t + c.quantite, 0);
       out.compteurs[k] = { total, utilise: parRes + ajust, reste: Math.max(0, total - parRes - ajust) };
     }
-    out.reste = out.compteurs.signature.reste + out.compteurs.exploration.reste;
+    out.reste = ['signature', 'exploration'].reduce((t, k) => t + (out.compteurs[k] ? out.compteurs[k].reste : 0), 0);
     return out;
   }
   return null;
@@ -92,6 +141,15 @@ function lignes(db, a) {
   if (!s) return null;
   const ech = echeance(a);
   const deja = (id) => db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`).get(id).n;
+  // V8.9 : un versement en retard met les nouvelles réservations en attente (celles déjà prises ne bougent pas)
+  if (s.versements && s.versements.retard) return [];
+  if (s.genre === 'momentum' && !s.ancienneRegle) {
+    const h = 'ankhora-decouverte';
+    if (!L.produit(db, h)) return [];
+    const id = `${a.ligne_id}:m:${h}`;
+    return [{ id, handle: h, titre: 'Momentum · Découverte (1 station par personne, ou 2 Découvertes collées)', variante: 'Default Title',
+      quantite: deja(id) + s.reste, echeance: ech, droit: { achat: a.id, genre: 'momentum', cout: 1, collees: true } }];
+  }
   if (s.genre === 'momentum') {
     return Object.entries(COUT).filter(([h]) => L.produit(db, h)).map(([h, c]) => {
       const id = `${a.ligne_id}:m:${h}`;
@@ -99,19 +157,20 @@ function lignes(db, a) {
         quantite: deja(id) + Math.floor(s.reste / c), echeance: ech, droit: { achat: a.id, genre: 'momentum', cout: c } };
     });
   }
-  return ['signature', 'exploration'].filter((k) => L.produit(db, 'ankhora-' + k)).map((k) => {
+  return ['signature', 'exploration'].filter((k) => s.compteurs[k] && L.produit(db, 'ankhora-' + k)).map((k) => {
     const id = `${a.ligne_id}:l:${k}`;
-    return { id, handle: 'ankhora-' + k, titre: `Living · ${L.produit(db, 'ankhora-' + k).nom}`, variante: 'Default Title',
-      quantite: deja(id) + s.compteurs[k].reste, echeance: ech, perso: true, droit: { achat: a.id, genre: 'living', type: k } };
+    return { id, handle: 'ankhora-' + k, titre: `${NOM_FORFAIT[s.genre]} · ${L.produit(db, 'ankhora-' + k).nom}`, variante: 'Default Title',
+      quantite: deja(id) + s.compteurs[k].reste, echeance: ech, perso: true, droit: { achat: a.id, genre: s.genre, type: k } };
   });
 }
 /** Juste avant d'enregistrer : reste-t-il assez de stations ou de visites ? (le solde a pu changer depuis l'ouverture de la page) */
-function peutReserver(db, droit, personnes) {
+function peutReserver(db, droit, personnes, stations = 1) {
   const a = db.prepare('SELECT * FROM achats WHERE id = ?').get(droit.achat);
   const s = a && solde(db, a);
   if (!s) return false;
-  if (droit.genre === 'momentum') return s.reste >= droit.cout * Math.max(1, personnes);
-  return s.compteurs[droit.type].reste >= 1 && personnes === 1;
+  if (s.versements && s.versements.retard) return false;
+  if (droit.genre === 'momentum') return s.reste >= droit.cout * Math.max(1, Number(stations) || 1) * Math.max(1, personnes);
+  return Boolean(s.compteurs[droit.type]) && s.compteurs[droit.type].reste >= 1 && personnes === 1;
 }
 
 // ---------- Comptes des clientes ----------
@@ -215,4 +274,4 @@ function ajuster(db, achatId, type, quantite, note, qui) {
   db.prepare('INSERT INTO consommations (achat_id, type, quantite, date, note, qui) VALUES (?, ?, ?, ?, ?, ?)').run(achatId, type, n, L.today(), String(note || '').trim().slice(0, 300) || null, qui || null);
 }
 
-module.exports = { init, genre, solde, lignes, peutReserver, echeance, stationsCarte, parCourriel, parId, aDesAchats, lienAcces, parJeton, definirMdp, connecter, cle, dossier, chercher, ajuster, COUT, LIVING, NOMS };
+module.exports = { versements, intervallePlan, nbVersements, FORFAITS, NOM_FORFAIT, ELEVATION, ancienneRegle, coutRes, init, genre, solde, lignes, peutReserver, echeance, stationsCarte, parCourriel, parId, aDesAchats, lienAcces, parJeton, definirMdp, connecter, cle, dossier, chercher, ajuster, COUT, LIVING, NOMS };

@@ -57,6 +57,7 @@ const TITRES = {
   'parcours decouverte': 'ankhora-decouverte', 'parcours exploration': 'ankhora-exploration', 'parcours signature': 'ankhora-signature',
   'parcours immersion': 'ankhora-immersion', 'vip ankhora · une journee et demie': 'parcours-alta-vip',
   'ankhora momentum · carte partageable': 'ankhora-momentum', "ankhora living · l'abonnement annuel": 'ankhora-living',
+  'ankhora elevation · 24 explorations par annee': 'ankhora-elevation',
   'ankhora living · offre sur place': 'ankhora-living-sur-place', "soin nocturne d'integration · ajout a un parcours": 'ankhora-nuit',
   'soin de bio-optimisation': 'ankhora-soin', 'coffret decouverte · offrir un etat': 'ankhora-coffret-decouverte',
   'coffret exploration · offrir un etat': 'ankhora-coffret-exploration', 'coffret signature · offrir un etat': 'ankhora-coffret-signature',
@@ -79,11 +80,36 @@ async function prixPublics(handle) {
     const r = await fetch(`https://ankhora.care/products/${encodeURIComponent(handle)}.json`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const j = await r.json();
-    const v = ((j && j.product && j.product.variants) || []).map((x) => ({ titre: x.title === 'Default Title' ? '' : String(x.title || ''), prix: Number(x.price) })).filter((x) => x.prix > 0);
+    const v = ((j && j.product && j.product.variants) || []).map((x) => ({ id: x.id, titre: x.title === 'Default Title' ? '' : String(x.title || ''), prix: Number(x.price) })).filter((x) => x.prix > 0);
     return v.length ? v : null;
   } catch { return null; }
 }
 prixPublics.test = null;
+
+/**
+ * V9.0 (Val, 26 déc. 2026) : offre fidélité de 24 heures. Un code de rabais Shopify à usage unique : 15 % sur une seule variante,
+ * en un paiement seulement (jamais sur un plan en versements), sans cumul, qui commence maintenant et finit à l'heure dite.
+ * Shopify refuse lui-même le code après sa fin. Demande la permission write_discounts à l'app « Ankhora Réservations ».
+ */
+async function creerCodeFidelite({ variantId, code, titre, debut, fin, pourcentage = 0.15 }) {
+  if (process.env.NODE_ENV === 'test') return creerCodeFidelite.test ? creerCodeFidelite.test({ variantId, code, titre, debut, fin, pourcentage }) : null;
+  const d = await gql(`mutation($d: DiscountCodeBasicInput!){ discountCodeBasicCreate(basicCodeDiscount: $d){ codeDiscountNode{ id } userErrors{ field message } } }`, { d: {
+    title: titre, code, startsAt: debut, endsAt: fin, usageLimit: 1, appliesOncePerCustomer: true, context: { all: 'ALL' },
+    customerGets: { value: { percentage: pourcentage }, items: { products: { productVariantsToAdd: [`gid://shopify/ProductVariant/${variantId}`] } }, appliesOnOneTimePurchase: true, appliesOnSubscription: false },
+    combinesWith: { orderDiscounts: false, productDiscounts: false, shippingDiscounts: false },
+  } });
+  const r = d.discountCodeBasicCreate;
+  if (!r || (r.userErrors && r.userErrors.length)) throw new Error((r && r.userErrors.map((e) => e.message).join(' · ')) || 'Shopify a refusé le code.');
+  return r.codeDiscountNode.id;
+}
+creerCodeFidelite.test = null;
+async function retirerCodeFidelite(id) {
+  if (process.env.NODE_ENV === 'test') return creerCodeFidelite.retrait ? creerCodeFidelite.retrait(id) : true;
+  const d = await gql('mutation($id: ID!){ discountCodeDelete(id: $id){ deletedCodeDiscountId userErrors{ message } } }', { id });
+  const r = d.discountCodeDelete;
+  if (!r || (r.userErrors && r.userErrors.length)) throw new Error((r && r.userErrors.map((e) => e.message).join(' · ')) || 'Shopify a refusé.');
+  return true;
+}
 
 /** La promo d'une ligne de commande, avec le nombre de personnes de sa variante (« 2 personnes ») ; null si ce n'est pas une promo */
 function promoDuTitre(titre, variante) {
@@ -103,6 +129,7 @@ function handleDuTitre(titre) {
   if (/coffret|carte.cadeau|gift card/.test(t)) return null;
   if (/nocturne/.test(t)) return 'ankhora-nuit';
   if (/bio-optimisation/.test(t)) return 'ankhora-soin';
+  if (/elevation/.test(t)) return 'ankhora-elevation'; // V8.9 : son titre dit « Explorations », ce n'est pas une Exploration
   for (const [re, h] of [[/immersion/, 'ankhora-immersion'], [/\bvip\b/, 'parcours-alta-vip'], [/signature/, 'ankhora-signature'], [/exploration/, 'ankhora-exploration'],
     [/decouverte/, 'ankhora-decouverte'], [/momentum/, 'ankhora-momentum'], [/sur place/, 'ankhora-living-sur-place'], [/\bliving\b/, 'ankhora-living']]) if (re.test(t)) return h;
   return null;
@@ -159,4 +186,4 @@ async function chercherCommandes(texte) {
   });
 }
 
-module.exports = { prixPublics, gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, promoDuTitre, PROMOS, ankhora, carbon };
+module.exports = { creerCodeFidelite, retirerCodeFidelite, prixPublics, gql, configured, trouverCommande, normaliserNumero, chercherCommandes, handleDuTitre, promoDuTitre, PROMOS, ankhora, carbon };

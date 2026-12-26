@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
     'ankhora-exploration': ['AM · 9 h à 12 h', 'PM · 13 h à 16 h'],
   },
   max_par_plage: 0, // 0 = pas de limite par plage (seulement les places du jour)
+  elevation_max_par_mois: 0, // V8.9 : Elevation, réservations max par mois (0 = sans limite : « 2 par mois » est alors un rythme suggéré)
   // Repas inclus par parcours (le client les choisit en réservant ; le petit-déjeuner est toujours le même)
   repas_inclus: {
     'ankhora-signature': ['diner'],
@@ -51,6 +52,7 @@ const DEFAULT_PRODUITS = [
   { handle: 'parcours-alta-vip', nom: 'VIP · Une journée et demie', compte_place: 1, nuit: 1 },
   { handle: 'ankhora-momentum', nom: 'Momentum (visite)', compte_place: 1, nuit: 0 },
   { handle: 'ankhora-living', nom: 'Living (visite)', compte_place: 1, nuit: 0 },
+  { handle: 'ankhora-elevation', nom: 'Elevation (visite)', compte_place: 1, nuit: 0 },
   { handle: 'soin-seul', nom: 'Soin seul', compte_place: 0, nuit: 0 },
   { handle: 'nuit-seule', nom: 'Nuit seulement', compte_place: 0, nuit: 1 },
   { handle: 'ankhora-soin', nom: 'Soin seul (acheté en ligne)', compte_place: 0, nuit: 0 },
@@ -125,6 +127,15 @@ function open(file) {
   // V6.2 (Mélanie, 14 déc. 2026) : opérations du jour qui ne sont ni des soins ni des parcours (ex. ramonage), avec une heure et une note
   db.exec(`CREATE TABLE IF NOT EXISTS operations (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, heure TEXT, titre TEXT NOT NULL, note TEXT, qui TEXT, cree_le TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE INDEX IF NOT EXISTS idx_ops_date ON operations(date);`);
+  // V8.9 (26 déc. 2026) : paiement en versements (Appstle) : le plan de l'achat de départ et chaque versement reçu
+  for (const [c, t] of [['plan_id', 'TEXT'], ['plan_nom', 'TEXT'], ['versements', 'INTEGER']]) if (!db.prepare("SELECT 1 FROM pragma_table_info('achats') WHERE name = ?").get(c)) db.exec(`ALTER TABLE achats ADD COLUMN ${c} ${t}`);
+  db.exec(`CREATE TABLE IF NOT EXISTS versements (id INTEGER PRIMARY KEY AUTOINCREMENT, achat_id INTEGER NOT NULL, ligne_id TEXT NOT NULL UNIQUE, numero TEXT, montant REAL, date TEXT NOT NULL,
+    cree_le TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE INDEX IF NOT EXISTS idx_versements_achat ON versements(achat_id);`);
+  // V9.0 (Val, 26 déc. 2026) : offres fidélité de 24 heures (un lien personnel, un code Shopify à usage unique)
+  db.exec(`CREATE TABLE IF NOT EXISTS offres_fidelite (id INTEGER PRIMARY KEY AUTOINCREMENT, jeton TEXT NOT NULL UNIQUE, nom TEXT, courriel TEXT NOT NULL,
+    offre TEXT NOT NULL, libelle TEXT, variant_id TEXT, code TEXT NOT NULL, discount_id TEXT, prix REAL, prix_regulier REAL, cree_le TEXT NOT NULL, expire_le TEXT NOT NULL,
+    envoye INTEGER NOT NULL DEFAULT 0, cree_par TEXT, utilisee_le TEXT, numero TEXT, retiree_le TEXT)`);
   // V8.7 (Val, 25 déc. 2026) : rabais d'un achat échu appliqué sur un parcours à prix régulier (le surplus reste sur l'achat d'origine)
   db.exec(`CREATE TABLE IF NOT EXISTS rabais_appliques (id INTEGER PRIMARY KEY AUTOINCREMENT, achat_id INTEGER NOT NULL, numero TEXT NOT NULL, montant REAL NOT NULL,
     vers_numero TEXT, parcours TEXT, prix REAL, a_payer REAL, date TEXT NOT NULL, par TEXT, cree_le TEXT NOT NULL DEFAULT (datetime('now')));

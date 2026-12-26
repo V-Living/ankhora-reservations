@@ -125,7 +125,13 @@ function reserver(db, r) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     r.date, r.produit, r.etat || null, v.espace_id, r.nom, r.courriel || null, r.telephone || null,
     r.commande || null, r.ligne_id || null, r.personnes || 1, r.source, r.horsCapacite ? 1 : 0, r.note || null, r.cle_import || null, r.plage || null);
+  stationsCollees(db, Number(info.lastInsertRowid));
   return { ok: true, id: Number(info.lastInsertRowid) };
+}
+
+/** V8.8 : une Découverte à deux heures (« 10 h et 11 h ») = 2 Découvertes collées, 2 stations d'une carte Momentum par personne */
+function stationsCollees(db, id) {
+  db.prepare("UPDATE reservations SET stations = CASE WHEN produit = 'ankhora-decouverte' AND plage LIKE '% et %' THEN 2 ELSE NULL END WHERE id = ?").run(id);
 }
 
 function journee(db, date) {
@@ -200,6 +206,7 @@ function modifier(db, id, c, horsCapacite) {
     commande = ?, personnes = ?, note = ?, hors_capacite = ?, plage = ? WHERE id = ?`).run(
     n.date, n.produit, n.etat || null, espace_id, n.nom, n.courriel || null, n.telephone || null, n.commande || null,
     Number(n.personnes) || 1, n.note || null, horsCapacite ? 1 : cur.hors_capacite, n.plage || null, id);
+  stationsCollees(db, id);
   return { ok: true };
 }
 
@@ -221,12 +228,23 @@ function rechercher(db, texte) {
   }).slice(0, 100);
 }
 
+/**
+ * V8.8 (Val, 26 déc. 2026) : deux Découvertes collées, une après l'autre (ex. 10 h et 11 h). Seulement deux heures qui se suivent dans la liste.
+ * Une réservation « 10 h et 11 h » prend une place à 10 h et une à 11 h.
+ */
+function pairesDecouverte(db) {
+  const liste = ((settings(db).plages || {})['ankhora-decouverte'] || []);
+  const h = (x) => { const m = String(x).match(/^(\d{1,2})\s*h/); return m ? Number(m[1]) : null; };
+  const out = [];
+  for (let i = 0; i + 1 < liste.length; i++) if (h(liste[i]) != null && h(liste[i + 1]) === h(liste[i]) + 1) out.push(`${liste[i]} et ${liste[i + 1]}`);
+  return out;
+}
 /** Heures ou blocs offerts pour un produit, avec les places qui restent (Infinity = pas de limite par plage) */
 function plages(db, handle, date) {
   const s = settings(db);
   const liste = (s.plages || {})[handle] || [];
   return liste.map((nom) => {
-    const pris = date ? db.prepare(`SELECT COALESCE(SUM(personnes), 0) n FROM reservations WHERE date = ? AND produit = ? AND plage = ? AND statut = 'confirmee'`).get(date, handle, nom).n : 0;
+    const pris = date ? db.prepare(`SELECT COALESCE(SUM(personnes), 0) n FROM reservations WHERE date = ? AND produit = ? AND (plage = ? OR plage LIKE ? OR plage LIKE ?) AND statut = 'confirmee'`).get(date, handle, nom, nom + ' et %', '% et ' + nom).n : 0;
     const max = Number(s.max_par_plage) || 0;
     return { nom, pris, reste: max ? Math.max(0, max - pris) : Infinity };
   });
@@ -257,4 +275,4 @@ function annulations(db, du, au) {
   return { rows, prevues, annulees: pers('annulee'), absents: pers('absent') };
 }
 
-module.exports = { annuler, retablir, annulations, plages, rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };
+module.exports = { pairesDecouverte, annuler, retablir, annulations, plages, rechercher, modifier, jour, setJour, importer, today, addDays, weekday, longDate, JOURS, produit, espaces, occupation, espacesOccupes, encadrement, verifier, calendrier, reserver, journee, TZ };

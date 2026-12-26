@@ -11,7 +11,7 @@ const SOURCES = { ancien: 'Ancien stock', carbon: 'Carbon Living', ankhora: 'ank
 const STATUTS = { actif: 'Actif', rabais: 'Converti en rabais', expire: 'Échu', annule: 'Annulé' };
 
 const PARCOURS = [[/immersion/, 'ankhora-immersion'], [/\bvip\b/, 'parcours-alta-vip'], [/signature/, 'ankhora-signature'],
-  [/exploration/, 'ankhora-exploration'], [/decouverte/, 'ankhora-decouverte'], [/momentum/, 'ankhora-momentum'], [/\bliving\b/, 'ankhora-living']];
+  [/elevation/, 'ankhora-elevation'], [/exploration/, 'ankhora-exploration'], [/decouverte/, 'ankhora-decouverte'], [/momentum/, 'ankhora-momentum'], [/\bliving\b/, 'ankhora-living']];
 const ETATS = [[/clarte/, 'Clarté mentale'], [/calme|regulation/, 'Calme & Régulation'], [/ancrage|equilibre|recuperation/, 'Ancrage & Équilibre'],
   [/performance|optimisation/, 'Optimisation & Performance'], [/recharge|vitalite|energie/, 'Recharge & Vitalité']];
 
@@ -63,10 +63,10 @@ function valeurRestante(db, r) {
   const m = Number(r.montant) || 0;
   if (!m || r.statut === 'annule' || r.produit === 'carte-cadeau') return vide;
   const CL = require('./clients'); const g = CL.genre(r);
-  const so = ['momentum', 'living'].includes(g) ? CL.solde(db, r) : null;
+  const so = ['momentum', 'living', 'elevation'].includes(g) ? CL.solde(db, r) : null;
   let restant, total;
-  if (so && g === 'momentum') { restant = so.reste; total = so.total; }
-  else if (so) { const c = so.compteurs; total = c.signature.total + c.exploration.total; restant = c.signature.reste + c.exploration.reste; }
+  if (so && g === 'momentum') { restant = Math.max(0, so.total - so.utilise); total = so.total; }
+  else if (so) { const c = so.compteurs; const ks = ['signature', 'exploration'].filter((k) => c[k]); total = ks.reduce((t, k) => t + c[k].total, 0); restant = ks.reduce((t, k) => t + c[k].reste, 0); }
   else {
     const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`).get(r.ligne_id).n;
     total = Math.max(1, Number(r.quantite) || 1); restant = Math.max(0, total - (Number(r.utilise) || 0) - pris);
@@ -108,6 +108,8 @@ function trouver(db, num, ident, sansIdent, { achatId = null } = {}) {
     // V8.7 (Val, 25 déc. 2026) : après la date limite, seules les journées ni vécues ni réservées deviennent un rabais, au prorata du prix payé
     // (4 saisons : 25 % par journée qui reste ; duo dont une seule personne est venue : la moitié). Le rabais déjà appliqué est déduit, et le reste est gardé.
     echus: rows.filter((r) => !valides.includes(r) && r.statut !== 'annule').map((r) => ({ id: r.id, numero: r.numero, libelle: r.libelle, montant: r.montant, ...valeurRestante(db, r) })),
+    // V8.9 : un versement en retard met les nouvelles réservations en attente
+    enAttente: valides.some((r) => { const s = ['momentum', 'living', 'elevation'].includes(CL.genre(r)) ? CL.solde(db, r) : null; return Boolean(s && s.versements && s.versements.retard); }),
     get credit() { return Math.round(this.echus.reduce((t, x) => t + x.reste, 0) * 100) / 100; },
     // V6.2 : Momentum (stations) et Living (Signatures et Explorations) deviennent des lignes par profondeur
     lignes: valides.flatMap((r) => CL.lignes(db, r) || [{ id: r.ligne_id, handle: r.handle || r.produit, titre: r.libelle || 'Parcours', variante: r.variante || r.etat || 'Default Title', quantite: Math.max(0, r.quantite - r.utilise), echeance: r.echeance || null }]),
@@ -123,7 +125,7 @@ function lier(db) {
   const libres = db.prepare(`SELECT id, nom, commande, date FROM reservations WHERE statut = 'confirmee' AND ligne_id IS NULL`).all();
   if (!libres.length) return 0;
   // V6.2 : Momentum et Living ne se relient pas ici (stations et visites se poinçonnent dans l'onglet Clients)
-  const achats = db.prepare(`SELECT * FROM achats WHERE statut = 'actif' AND produit <> 'carte-cadeau' AND ligne_id IS NOT NULL ORDER BY id`).all().filter((a) => !['momentum', 'living'].includes(require('./clients').genre(a)));
+  const achats = db.prepare(`SELECT * FROM achats WHERE statut = 'actif' AND produit <> 'carte-cadeau' AND ligne_id IS NOT NULL ORDER BY id`).all().filter((a) => !['momentum', 'living', 'elevation'].includes(require('./clients').genre(a)));
   const pris = db.prepare(`SELECT COALESCE(SUM(MAX(personnes, 1)), 0) n FROM reservations WHERE ligne_id = ? AND statut IN ('confirmee', 'absent')`); // une absence compte comme une visite faite (V5)
   const maj = db.prepare('UPDATE reservations SET ligne_id = ? WHERE id = ? AND ligne_id IS NULL');
   const num = (x) => String(x || '').replace(/^#/, '').trim().toUpperCase();
@@ -145,7 +147,7 @@ function avecReservations(db, rows) {
   const CL = require('./clients');
   return rows.map((r) => {
     // V6.2 : Momentum et Living se comptent en stations ou en visites restantes
-    const so = ['momentum', 'living'].includes(CL.genre(r)) ? CL.solde(db, r) : null;
+    const so = ['momentum', 'living', 'elevation'].includes(CL.genre(r)) ? CL.solde(db, r) : null;
     if (so) {
       const ech = CL.echeance(r);
       const echu = r.statut === 'actif' && ech && ech < auj;
@@ -286,14 +288,52 @@ async function completerCoordonnees(db, client) {
   return res;
 }
 
+/**
+ * V8.9 : la commande est-elle le versement suivant d'un achat déjà reçu ? Même plan, même courriel, même produit et même variante,
+ * un achat dont tous les versements ne sont pas encore arrivés, et une commande marquée comme renouvellement par Shopify ou Appstle,
+ * ou arrivée au moins 20 jours après le versement précédent (une deuxième carte achetée le même jour reste un deuxième achat).
+ * Renvoie true si la ligne est un versement (déjà compté ou ajouté maintenant).
+ */
+function versementSuivant(db, o, l, plan, handle) {
+  if (db.prepare('SELECT 1 FROM versements WHERE ligne_id = ?').get(l.id)) {
+    return !db.prepare('SELECT 1 FROM achats WHERE ligne_id = ?').get(l.id); // la ligne de départ elle-même n'est pas « un versement suivant »
+  }
+  const courriel = String(o.email || '').trim().toLowerCase();
+  if (!courriel) return false;
+  const date = o.createdAt.slice(0, 10);
+  const renouv = /recurr|r[eé]curr|renouvel/i.test((o.tags || []).join(' ')) || /subscription/i.test(o.sourceName || '');
+  const cands = db.prepare(`SELECT a.*, (SELECT COUNT(*) FROM versements v WHERE v.achat_id = a.id) recus, (SELECT MAX(date) FROM versements v WHERE v.achat_id = a.id) dernier
+    FROM achats a WHERE a.source = 'ankhora' AND a.plan_id = ? AND lower(a.courriel) = ? AND a.statut <> 'annule' AND COALESCE(a.handle, '') = ? AND COALESCE(a.variante, '') = ? ORDER BY a.id`)
+    .all(plan.sellingPlanId, courriel, handle || '', l.variantTitle || 'Default Title')
+    .filter((a) => a.recus < (Number(a.versements) || 0) && (a.dernier || '') <= date);
+  const a = cands.find((x) => renouv || (x.dernier && L.addDays(x.dernier, 20) <= date));
+  if (!a) return false;
+  db.prepare('INSERT INTO versements (achat_id, ligne_id, numero, montant, date) VALUES (?, ?, ?, ?, ?)').run(a.id, l.id, numero(o.name), Number(l.originalTotalSet && l.originalTotalSet.shopMoney.amount) || 0, date);
+  majMontantVersements(db, a.id);
+  return true;
+}
+function premierVersement(db, cle, o, l, plan) {
+  const a = db.prepare('SELECT id FROM achats WHERE cle = ?').get(cle);
+  if (!a) return;
+  db.prepare('UPDATE achats SET plan_id = ?, plan_nom = ?, versements = ? WHERE id = ?').run(plan.sellingPlanId, plan.name, require('./clients').nbVersements(plan.name), a.id);
+  db.prepare('INSERT OR IGNORE INTO versements (achat_id, ligne_id, numero, montant, date) VALUES (?, ?, ?, ?, ?)').run(a.id, l.id, numero(o.name), Number(l.originalTotalSet && l.originalTotalSet.shopMoney.amount) || 0, o.createdAt.slice(0, 10));
+  majMontantVersements(db, a.id);
+}
+/** Le montant d'un achat en versements = ce qui a été payé jusqu'ici (sert au rabais d'un achat échu) */
+function majMontantVersements(db, id) {
+  db.prepare('UPDATE achats SET montant = (SELECT SUM(montant) FROM versements WHERE achat_id = ?) WHERE id = ?').run(id, id);
+}
+
 async function synchroniser(db, client, source, depuis) {
   let after = null; let n = 0;
   do {
     const d = await client.gql(`query($q:String!,$a:String){ orders(first:50, after:$a, sortKey:CREATED_AT, query:$q){ pageInfo{ hasNextPage endCursor } nodes{
-        name email phone createdAt cancelledAt billingAddress{ firstName lastName phone } shippingAddress{ firstName lastName phone }
-        lineItems(first:50){ nodes{ id title variantTitle quantity vendor originalTotalSet{ shopMoney{ amount } } } } } } }`,
+        name email phone createdAt cancelledAt tags sourceName discountCodes billingAddress{ firstName lastName phone } shippingAddress{ firstName lastName phone }
+        lineItems(first:50){ nodes{ id title variantTitle quantity vendor originalTotalSet{ shopMoney{ amount } } sellingPlan{ name sellingPlanId } } } } } }`,
     { q: `created_at:>=${depuis}`, a: after });
     for (const o of d.orders.nodes) {
+      // V9.0 : une offre fidélité utilisée (son code est sur la commande)
+      for (const code of o.discountCodes || []) db.prepare("UPDATE offres_fidelite SET utilisee_le = COALESCE(utilisee_le, ?), numero = COALESCE(numero, ?) WHERE upper(code) = upper(?)").run(o.createdAt, numero(o.name), code);
       // Seulement la permission « lire les commandes » : le nom vient de l'adresse de la commande, pas de la fiche client
       const c = o.billingAddress || o.shippingAddress || {};
       for (const l of o.lineItems.nodes) {
@@ -305,12 +345,16 @@ async function synchroniser(db, client, source, depuis) {
           produit = produitPour(db, `${l.title} ${l.variantTitle || ''}`).produit;
         }
         const variante = source === 'ankhora' ? l.variantTitle || 'Default Title' : etatPour(`${l.title} ${l.variantTitle || ''}`) || 'Default Title';
+        // V8.9 : un versement (Appstle) s'ajoute à l'achat de départ, jamais comme un deuxième forfait
+        const plan = source === 'ankhora' && l.sellingPlan && require('./clients').nbVersements(l.sellingPlan.name) > 1 ? l.sellingPlan : null;
+        if (plan && !o.cancelledAt && versementSuivant(db, o, l, plan, handle || produit)) { n++; continue; }
         enregistrer(db, {
           cle: `${source}:${l.id}`, ligne_id: l.id, source, numero: o.name, nom: [c.firstName, c.lastName].filter(Boolean).join(' ') || o.email,
           courriel: o.email, telephone: o.phone || c.phone || (o.shippingAddress || {}).phone, libelle: l.title + (l.variantTitle && l.variantTitle !== 'Default Title' ? ' · ' + l.variantTitle : ''),
           produit, handle: source === 'ankhora' ? handle : produit, variante, etat: etatPour(l.variantTitle || l.title), quantite: l.quantity * (promo ? promo.parAchat : 1), echeance: promo ? promo.echeance : null,
           montant: l.originalTotalSet && l.originalTotalSet.shopMoney.amount, date_achat: o.createdAt.slice(0, 10), statut: o.cancelledAt ? 'annule' : 'actif',
         });
+        if (plan) premierVersement(db, `${source}:${l.id}`, o, l, plan);
         n++;
       }
     }

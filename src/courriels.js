@@ -221,6 +221,21 @@ Vous préférez qu’on s’en occupe ? Écrivez-nous à hello@ankhora.care avec
 
 Au plaisir de vous recevoir,
 L’équipe Ankhora` },
+  // V9.0 (Val, 26 déc. 2026) : offre fidélité de 24 heures, envoyée par l'équipe à une cliente qui hésite
+  offre_fidelite: { nom: 'Offre fidélité · 24 heures', sujet: 'Votre offre fidélité Ankhora, valable 24 heures',
+    variables: { prenom: 'Prénom', abonnement: 'L’abonnement offert', prix: 'Prix fidélité', prix_regulier: 'Prix régulier', fin: 'Fin de l’offre (jour et heure)', lien_offre: 'Lien personnel de l’offre' },
+    corps: `Bonjour {{prenom}},
+
+Merci de votre visite chez Ankhora. Comme promis, voici votre offre fidélité : {{abonnement}} à {{prix}} au lieu de {{prix_regulier}}, en un seul paiement.
+
+[bouton: Profiter de mon offre]({{lien_offre}})
+
+Ce lien est personnel et fonctionne une seule fois, jusqu’au {{fin}}. Après, il s’éteint de lui-même.
+
+Vous avez une question, ou vous préférez en parler de vive voix ? Appelez-nous au 450 324-0369, ça nous fera plaisir.
+
+Au plaisir de vous revoir,
+L’équipe Ankhora` },
   client_acces: { nom: 'Mon espace · Créer son compte ou nouveau mot de passe', sujet: 'Votre espace Ankhora',
     variables: { lien: 'Lien pour choisir le mot de passe (24 h)' },
     corps: `Bonjour,
@@ -404,26 +419,28 @@ function enHtml(corps) {
     if (!ls.length) return '';
     let out = '';
     let liste = [];
-    const vider = () => { if (liste.length) { out += `<ul style="margin:0 0 14px;padding-left:20px">${liste.map((x) => `<li style="margin:4px 0">${ligne(x)}</li>`).join('')}</ul>`; liste = []; } };
+    const vider = () => { if (liste.length) { out += `<ul style="margin:0 0 14px;padding-left:20px;color:#2C2724">${liste.map((x) => `<li style="margin:4px 0;color:#2C2724">${ligne(x)}</li>`).join('')}</ul>`; liste = []; } };
     for (const l of ls) {
       if (/^##\s+/.test(l)) { vider(); out += `<p style="margin:26px 0 8px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#C57B4E;font-weight:600">${ligne(l.replace(/^##\s+/, ''))}</p>`; }
       else if (/^-\s+/.test(l)) liste.push(l.replace(/^-\s+/, ''));
-      else { vider(); out += `<p style="margin:0 0 12px">${ligne(l)}</p>`; }
+      else { vider(); out += `<p style="margin:0 0 12px;color:#2C2724">${ligne(l)}</p>`; }
     }
     vider();
     return out;
   }).join('');
 }
 function document(sujet, interieur) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(sujet)}</title></head><body style="margin:0;padding:0;background:#ECE4D7">${interieur}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only"><style>:root{color-scheme:light only}</style><title>${esc(sujet)}</title></head><body style="margin:0;padding:0;background:#ECE4D7;color:#2C2724">${interieur}</body></html>`;
 }
 function page(sujet, corpsHtml) {
-  return `<table width="100%" cellpadding="0" cellspacing="0" style="background:#ECE4D7;font-family:'Source Sans 3',Arial,sans-serif;color:#2C2724;font-size:16px;line-height:1.6"><tr><td align="center" style="padding:24px 12px">
-<table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#F6F1EA;border-radius:16px;overflow:hidden">
-<tr><td style="background:#1A1714;padding:28px 32px"><img src="https://cdn.klaviyomail.com/company/RSwqpA/images/94a1a28f-676b-493b-90b4-da81021a652d.png" alt="Ankhora" width="150" style="display:block;border:0">
+  // V9.0.1 : couleurs écrites sur chaque cellule (bgcolor et color) et mode clair déclaré, pour que le courriel se lise aussi en mode sombre (Gmail, Apple Mail)
+  return `<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">
+<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#ECE4D7" style="background:#ECE4D7;font-family:'Source Sans 3',Arial,sans-serif;color:#2C2724;font-size:16px;line-height:1.6;color-scheme:light only"><tr><td align="center" bgcolor="#ECE4D7" style="padding:24px 12px;background:#ECE4D7;color:#2C2724">
+<table width="600" cellpadding="0" cellspacing="0" bgcolor="#F6F1EA" style="max-width:600px;width:100%;background:#F6F1EA;border-radius:16px;overflow:hidden;color:#2C2724">
+<tr><td bgcolor="#1A1714" style="background:#1A1714;padding:28px 32px;color:#F6F1EA"><img src="https://cdn.klaviyomail.com/company/RSwqpA/images/94a1a28f-676b-493b-90b4-da81021a652d.png" alt="Ankhora" width="150" style="display:block;border:0">
 <div style="margin-top:10px;font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#C57B4E">S’ancrer pour s’élever</div></td></tr>
-<tr><td style="padding:30px 32px 10px"><h1 style="font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:27px;line-height:1.25;color:#1A1714;margin:0 0 18px">${esc(sujet).replace(/^[^\wÀ-ÿ]+/, '')}</h1>${corpsHtml}</td></tr>
-<tr><td style="background:#2C2724;padding:18px 32px;color:#D9CDBB;font-size:12px;line-height:1.6" align="center">Ankhora rassemble ce que la vie disperse.<br>150, chemin Foster, Lac-Brome J0E 1R0 · 450 324-0369 · hello@ankhora.care</td></tr>
+<tr><td bgcolor="#F6F1EA" style="padding:30px 32px 10px;background:#F6F1EA;color:#2C2724"><h1 style="font-family:'Source Serif 4',Georgia,serif;font-weight:400;font-size:27px;line-height:1.25;color:#1A1714;margin:0 0 18px">${esc(sujet).replace(/^[^\wÀ-ÿ]+/, '')}</h1>${corpsHtml}</td></tr>
+<tr><td bgcolor="#2C2724" style="background:#2C2724;padding:18px 32px;color:#D9CDBB;font-size:12px;line-height:1.6" align="center">Ankhora rassemble ce que la vie disperse.<br>150, chemin Foster, Lac-Brome J0E 1R0 · 450 324-0369 · hello@ankhora.care</td></tr>
 </table></td></tr></table>`;
 }
 /** { sujet, html } prêts à envoyer pour une réservation (ou pour un modèle donné, en aperçu) */
