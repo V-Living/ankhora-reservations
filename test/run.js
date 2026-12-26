@@ -1003,6 +1003,198 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       const ec = await (await fetch(`${base}/equipe/courriels/modifier?cle=apres_achat`, { headers: { cookie } })).text();
       assert.ok(ec.includes('{{lien_reserver}}'), 'la variable est dans la liste de l’onglet Courriels');
     }
+    // V8.8 (Val, 26 déc. 2026) : une carte Momentum réserve seulement des Découvertes, 1 station par personne,
+    // ou 2 Découvertes collées, une après l'autre (2 stations). Les cartes achetées avant gardent l'ancienne règle.
+    {
+      const CL8 = require('../src/clients');
+      const auj8 = L.today();
+      assert.strictEqual(JSON.parse(db2.prepare("SELECT valeur FROM reglages WHERE cle = 'momentum_decouverte_depuis'").get().valeur), auj8, 'date de la nouvelle règle écrite au démarrage');
+      AC.enregistrer(db2, { cle: 'ankhora:mom8', ligne_id: 'gid-mom8', source: 'ankhora', numero: 'AK9101', nom: 'Momentum Neuve', courriel: 'val@carbonliving.care', libelle: 'Ankhora Momentum · Carte partageable · 10 stations', produit: 'ankhora-momentum', handle: 'ankhora-momentum', variante: '10 stations', quantite: 1, montant: 1200, date_achat: auj8 });
+      AC.enregistrer(db2, { cle: 'ankhora:mom7', ligne_id: 'gid-mom7', source: 'ankhora', numero: 'AK9102', nom: 'Momentum Ancienne', courriel: 'ancienne@exemple.com', libelle: 'Ankhora Momentum · Carte partageable · 10 stations', produit: 'ankhora-momentum', handle: 'ankhora-momentum', variante: '10 stations', quantite: 1, montant: 1200, date_achat: '2026-12-01' });
+      const m8 = db2.prepare("SELECT * FROM achats WHERE numero = 'AK9101'").get();
+      const m7 = db2.prepare("SELECT * FROM achats WHERE numero = 'AK9102'").get();
+      const lg8 = CL8.lignes(db2, m8);
+      assert.deepStrictEqual(lg8.map((x) => [x.handle, x.quantite, x.droit.cout, x.droit.collees]), [['ankhora-decouverte', 10, 1, true]], 'nouvelle carte : Découvertes seulement');
+      assert.deepStrictEqual(CL8.lignes(db2, m7).map((x) => x.handle), ['ankhora-decouverte', 'ankhora-exploration', 'ankhora-signature'], 'carte achetée avant : ancienne règle');
+      assert.deepStrictEqual(L.pairesDecouverte(db2), ['10 h et 11 h', '13 h et 14 h', '14 h et 15 h'], 'deux heures qui se suivent');
+      // En ligne : la cliente choisit 2 Découvertes collées
+      let r8 = await post('/reserver', { commande: 'AK9101', courriel: 'val@carbonliving.care' }, { 'x-forwarded-for': '10.8.8.1' });
+      assert.strictEqual(r8.status, 303);
+      const t8 = new URL(r8.headers.get('location'), base).searchParams.get('t');
+      let h8 = await (await fetch(`${base}/reserver/commande?t=${t8}`)).text();
+      assert.ok(h8.includes('Momentum · Découverte') && !/Momentum · [^<]*Exploration/.test(h8) && !/Momentum · [^<]*Signature/.test(h8), 'ni Exploration ni Signature');
+      h8 = await (await fetch(`${base}/reserver/date?t=${t8}&l=0`)).text();
+      assert.ok(h8.includes('2 si elle colle deux Découvertes'), 'le nombre de stations est expliqué');
+      const d8 = [...h8.matchAll(/name="date" value="(\d{4}-\d{2}-\d{2})"/g)][3][1];
+      const base8 = { t: t8, l: '0', date: d8, personnes: '1', etat: 'Calme & Régulation' };
+      h8 = await (await post('/reserver/confirmer', base8)).text();
+      assert.ok(h8.includes('Ou deux Découvertes collées') && h8.includes('value="10 h et 11 h"') && h8.includes('value="14 h et 15 h"'), 'heures collées offertes');
+      h8 = await (await post('/reserver/confirmer', { ...base8, repas_ok: '1', plage: '11 h et 13 h' })).text();
+      assert.ok(h8.includes('n’est plus libre'), 'pas deux heures qui ne se suivent pas');
+      h8 = await (await post('/reserver/confirmer', { ...base8, repas_ok: '1', plage: '10 h et 11 h' })).text();
+      assert.ok(h8.includes('C’est réservé') && h8.includes('10 h et 11 h (2 Découvertes collées)'), 'réservé, avec le récapitulatif');
+      const rv8 = db2.prepare("SELECT * FROM reservations WHERE ligne_id = 'gid-mom8:m:ankhora-decouverte' AND statut = 'confirmee'").get();
+      assert.deepStrictEqual([rv8.produit, rv8.plage, rv8.stations], ['ankhora-decouverte', '10 h et 11 h', 2], 'une seule réservation, 2 stations');
+      assert.strictEqual(CL8.solde(db2, m8).reste, 8, '10 − 2 = 8 stations');
+      const pl8 = L.plages(db2, 'ankhora-decouverte', d8);
+      assert.ok(pl8.find((q) => q.nom === '10 h').pris >= 1 && pl8.find((q) => q.nom === '11 h').pris >= 1, 'une place à 10 h et une à 11 h');
+      // Une Découverte simple : 1 station
+      h8 = await (await post('/reserver/confirmer', { ...base8, repas_ok: '1', plage: '15 h' })).text();
+      assert.ok(h8.includes('C’est réservé'));
+      assert.strictEqual(CL8.solde(db2, m8).reste, 7, 'une Découverte simple = 1 station');
+      // Plus assez de stations pour 2 collées : la paire n'est pas offerte
+      db2.prepare("INSERT INTO consommations (achat_id, type, quantite, date, note) VALUES (?, 'stations', 6, ?, 'Test')").run(m8.id, auj8);
+      r8 = await post('/reserver', { commande: 'AK9101', courriel: 'val@carbonliving.care' }, { 'x-forwarded-for': '10.8.8.2' });
+      const t8b = new URL(r8.headers.get('location'), base).searchParams.get('t');
+      h8 = await (await post('/reserver/confirmer', { ...base8, t: t8b })).text();
+      assert.ok(h8.includes('À quelle heure') && !h8.includes('Ou deux Découvertes collées'), 'une seule station : pas de Découvertes collées');
+      // Équipe : les heures collées dans le menu, et la réservation de l'équipe compte 2 stations
+      const rq = L.reserver(db2, { date: d8, produit: 'ankhora-decouverte', plage: '13 h et 14 h', nom: 'Essai Équipe', source: 'equipe', horsCapacite: true });
+      assert.strictEqual(db2.prepare('SELECT stations FROM reservations WHERE id = ?').get(rq.id).stations, 2, 'équipe : 2 Découvertes collées');
+      h8 = await (await fetch(`${base}/equipe/modifier?id=${rq.id}`, { headers: { cookie } })).text();
+      assert.ok(h8.includes('<option selected>13 h et 14 h</option>'), 'équipe : heures collées dans le menu');
+      db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id LIKE 'gid-mom8%' OR id = ?").run(rq.id);
+      db2.prepare('DELETE FROM consommations WHERE achat_id = ?').run(m8.id);
+    }
+    // V8.9 (26 déc. 2026) : paiement en versements (Appstle) : chaque versement est une commande Shopify qui s'ajoute à l'achat de départ.
+    // Momentum : les stations se débloquent au fil des paiements ; Living et Elevation : ouverts dès le premier ; un versement en retard met les réservations en pause.
+    {
+      const CL9 = require('../src/clients'); const SH9 = require('../src/shopify');
+      const auj9 = L.today();
+      assert.strictEqual(SH9.handleDuTitre('Ankhora Elevation · 24 Explorations par année'), 'ankhora-elevation', 'Elevation n’est pas une Exploration');
+      assert.deepStrictEqual(CL9.intervallePlan("2 versements de 700 $ (aujourd'hui, puis dans 45 jours)"), { n: 45, unite: 'jours' });
+      assert.deepStrictEqual(CL9.intervallePlan("3 versements de 1 200 $ (aujourd'hui, 45 et 90 jours)"), { n: 45, unite: 'jours' });
+      assert.deepStrictEqual(CL9.intervallePlan('12 versements de 895 $ par mois'), { n: 1, unite: 'mois' });
+      assert.deepStrictEqual(CL9.intervallePlan("4 versements de 2 550 $ (aujourd'hui, 2, 4 et 6 mois)"), { n: 2, unite: 'mois' });
+      const PLAN = { name: "2 versements de 700 $ (aujourd'hui, puis dans 45 jours)", sellingPlanId: 'gid://shopify/SellingPlan/9001' };
+      const ligne = (id, titre, variante, montant, plan) => ({ id, title: titre, variantTitle: variante, quantity: 1, vendor: 'Ankhora', originalTotalSet: { shopMoney: { amount: String(montant) } }, sellingPlan: plan || null });
+      const cmdeS = (name, date, email, lignes, extra = {}) => ({ name, email, phone: null, createdAt: date + 'T15:00:00Z', cancelledAt: null, tags: [], sourceName: 'web', billingAddress: { firstName: 'Versement', lastName: 'Essai' }, shippingAddress: null, lineItems: { nodes: lignes }, ...extra });
+      let commandes = [];
+      const fauxClient = { gql: async () => ({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: commandes } }) };
+      const sync = () => AC.synchroniser(db2, fauxClient, 'ankhora', '2026-01-01');
+      const d1 = L.addDays(auj9, -70); const d2 = L.addDays(auj9, -25);
+      commandes = [cmdeS('#AK2001', d1, 'versements@exemple.com', [ligne('gid-v1', 'Ankhora Momentum · Carte partageable', '10 stations', 700, PLAN)])];
+      await sync(); await sync();
+      let am = db2.prepare("SELECT * FROM achats WHERE numero = 'AK2001'").get();
+      assert.deepStrictEqual([am.produit, am.versements, am.montant], ['ankhora-momentum', 2, 700], 'achat de départ : 2 versements, 700 $ payés');
+      let so = CL9.solde(db2, am);
+      assert.deepStrictEqual([so.total, so.debloque, so.reste, so.versements.recus, so.versements.attendu], [10, 5, 5, 1, L.addDays(d1, 45)], '5 stations sur 10 au premier versement');
+      assert.ok(so.versements.retard && CL9.lignes(db2, am).length === 0, 'deuxième versement attendu depuis plus de 10 jours : réservations en pause');
+      let cmd9 = AC.trouver(db2, 'AK2001', 'versements@exemple.com');
+      assert.ok(cmd9.enAttente, 'la réservation en ligne dit que c’est en pause');
+      let r9 = await post('/reserver', { commande: 'AK2001', courriel: 'versements@exemple.com' }, { 'x-forwarded-for': '10.8.9.1' });
+      let h9 = await (await fetch(new URL(r9.headers.get('location'), base))).text();
+      assert.ok(h9.includes('Un versement de votre forfait est en attente'), 'message à la cliente');
+      h9 = await (await fetch(`${base}/equipe/achats?q=AK2001`, { headers: { cookie } })).text();
+      assert.ok(h9.includes('Versements 1 sur 2 · en retard : réservations en pause'), 'Base de données : versement en retard');
+      // Le deuxième versement arrive : il s'ajoute, sans deuxième carte
+      commandes.push(cmdeS('#AK2002', d2, 'versements@exemple.com', [ligne('gid-v2', 'Ankhora Momentum · Carte partageable', '10 stations', 700, PLAN)], { sourceName: 'subscription_contract' }));
+      await sync(); await sync();
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM achats WHERE numero = 'AK2002'").get().n, 0, 'le versement ne crée pas de deuxième carte');
+      am = db2.prepare("SELECT * FROM achats WHERE numero = 'AK2001'").get();
+      so = CL9.solde(db2, am);
+      assert.deepStrictEqual([am.montant, so.debloque, so.reste, so.versements.complet, so.versements.retard], [1400, 10, 10, true, false], 'les 10 stations débloquées, 1 400 $ payés');
+      assert.strictEqual(CL9.lignes(db2, am)[0].quantite, 10);
+      // Une deuxième carte achetée le même jour reste un deuxième achat
+      commandes.push(cmdeS('#AK2003', d1, 'versements@exemple.com', [ligne('gid-v3', 'Ankhora Momentum · Carte partageable', '10 stations', 700, PLAN)]));
+      await sync();
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM achats WHERE numero = 'AK2003'").get().n, 1, 'deuxième carte le même jour : un deuxième achat');
+      // Living en 12 versements : toute l'année ouverte dès le premier
+      commandes.push(cmdeS('#AK2010', auj9, 'living9@exemple.com', [ligne('gid-v10', 'Ankhora Living · L’abonnement annuel', 'En une fois', 895, { name: '12 versements de 895 $ par mois', sellingPlanId: 'gid://shopify/SellingPlan/9002' })]));
+      // Elevation en 2 versements de 3 000 $ : le deuxième ne donne pas 24 autres Explorations
+      const PLAN_E = { name: "2 versements de 3 000 $ (aujourd'hui, puis dans 60 jours)", sellingPlanId: 'gid://shopify/SellingPlan/9003' };
+      commandes.push(cmdeS('#AK2020', L.addDays(auj9, -61), 'val@carbonliving.care', [ligne('gid-v20', 'Ankhora Elevation · 24 Explorations par année', 'En une fois', 3000, PLAN_E)]));
+      commandes.push(cmdeS('#AK2021', L.addDays(auj9, -1), 'val@carbonliving.care', [ligne('gid-v21', 'Ankhora Elevation · 24 Explorations par année', 'En une fois', 3000, PLAN_E)], { tags: ['Subscription Recurring Order'] }));
+      await sync();
+      const al = db2.prepare("SELECT * FROM achats WHERE numero = 'AK2010'").get();
+      const sl9 = CL9.solde(db2, al);
+      assert.deepStrictEqual([sl9.compteurs.signature.reste, sl9.compteurs.exploration.reste, sl9.versements.recus, sl9.versements.total, sl9.versements.retard], [4, 4, 1, 12, false], 'Living : tout ouvert au premier versement');
+      const ae = db2.prepare("SELECT * FROM achats WHERE numero = 'AK2020'").get();
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM achats WHERE numero = 'AK2021'").get().n, 0, 'Elevation : le deuxième versement ne crée rien');
+      const se = CL9.solde(db2, ae);
+      assert.deepStrictEqual([CL9.genre(ae), se.compteurs.exploration.total, se.compteurs.signature, se.versements.recus, ae.montant], ['elevation', 24, undefined, 2, 6000], 'Elevation : 24 Explorations, payé au complet');
+      const le = CL9.lignes(db2, ae);
+      assert.deepStrictEqual(le.map((x) => [x.handle, x.quantite, x.perso, x.titre]), [['ankhora-exploration', 24, true, 'Elevation · Exploration']], 'Elevation : Explorations seulement, personnel');
+      assert.strictEqual(CL9.echeance(ae), L.addDays(ae.date_achat, 365), 'Elevation : 12 mois');
+      // Elevation : limite par mois, seulement si Val en met une (0 = rythme suggéré)
+      const ligneE = le[0].id;
+      const moisCible = L.addDays(auj9, 40);
+      for (const k of [0, 1]) db2.prepare("INSERT INTO reservations (date, produit, nom, ligne_id, personnes, source, statut) VALUES (?, 'ankhora-exploration', 'Elevation Essai', ?, 1, 'client', 'confirmee')").run(moisCible.slice(0, 8) + String(1 + k).padStart(2, '0'), ligneE);
+      r9 = await post('/reserver', { commande: 'AK2020', courriel: 'val@carbonliving.care' }, { 'x-forwarded-for': '10.8.9.2' });
+      const t9 = new URL(r9.headers.get('location'), base).searchParams.get('t');
+      h9 = await (await fetch(`${base}/reserver/date?t=${t9}&l=0`)).text();
+      const jours9 = [...h9.matchAll(/name="date" value="(\d{4}-\d{2}-\d{2})"/g)].map((m) => m[1]);
+      const dE = jours9.find((x) => x.slice(0, 7) === moisCible.slice(0, 7) && x.slice(8) > '02');
+      const f9 = { t: t9, l: '0', date: dE, etat: 'Calme & Régulation' };
+      h9 = await (await post('/reserver/confirmer', f9)).text();
+      const champs9 = Object.fromEntries([...h9.matchAll(/<select name="(repas_[a-z]+_0)" required>[\s\S]*?<option(?: selected)?>([^<]+)<\/option>/g)].map((m) => [m[1], m[2]]));
+      const plage9 = (h9.match(/name="plage" value="([^"]+)"/) || [])[1];
+      setSetting(db2, 'elevation_max_par_mois', 2);
+      h9 = await (await post('/reserver/confirmer', { ...f9, ...champs9, repas_ok: '1', plage: plage9 })).text();
+      assert.ok(h9.includes('ce mois-ci est complet'), 'limite de 2 par mois quand Val la met');
+      setSetting(db2, 'elevation_max_par_mois', 0);
+      h9 = await (await post('/reserver/confirmer', { ...f9, ...champs9, repas_ok: '1', plage: plage9 })).text();
+      assert.ok(h9.includes('C’est réservé'), 'sans limite : la troisième du mois passe');
+      db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id LIKE ?").run(ae.ligne_id + '%');
+    }
+    // V9.0 (Val, 26 déc. 2026) : offre fidélité de 24 heures : un lien personnel à 15 %, bon une seule fois, qui s'éteint seul
+    {
+      const SH0 = require('../src/shopify'); const AC0 = require('../src/achats');
+      const recus = [];
+      SH0.prixPublics.test = (h) => (h === 'ankhora-momentum' ? [{ id: 111, titre: '10 stations', prix: 1200 }, { id: 112, titre: '20 stations', prix: 2200 }, { id: 114, titre: '40 stations', prix: 4000 }] : h === 'ankhora-living' ? [{ id: 120, titre: 'En une fois', prix: 9000 }] : null);
+      SH0.creerCodeFidelite.test = (x) => { recus.push(x); return 'gid://shopify/DiscountCodeNode/77'; };
+      const retires = []; SH0.creerCodeFidelite.retrait = (id) => { retires.push(id); return true; };
+      let h0 = await (await fetch(`${base}/equipe/clients`, { headers: { cookie } })).text();
+      assert.ok(h0.includes('href="/equipe/offre-fidelite"') && h0.includes('Offre fidélité 24 h'), 'bouton dans Clients');
+      const f0 = { nom: 'Val Essai', courriel: 'val@carbonliving.care', offre: 'momentum20' };
+      h0 = await (await post('/equipe/offre-fidelite', f0, { cookie })).text();
+      assert.ok(h0.includes('Votre offre fidélité Ankhora, valable 24 heures') && h0.includes('1\u00a0870\u00a0$ au lieu de 2\u00a0200\u00a0$') && h0.includes('450 324-0369') && h0.includes('L’équipe Ankhora'), 'aperçu du courriel : prix, téléphone, signature');
+      assert.ok(h0.includes('Envoyer l’offre à val@carbonliving.care') && recus.length === 0, 'rien n’est créé à l’aperçu');
+      // V9.0.1 (Val : le logo et des textes disparaissaient au survol) : l'aperçu est isolé du style du tableau, et le courriel garde ses couleurs en mode sombre
+      assert.ok(/<iframe sandbox="" class="of-apercu" srcdoc="[^"]*Profiter de mon offre/.test(h0), 'aperçu dans un cadre à part');
+      assert.ok(!/<div[^>]*>\s*<meta name="color-scheme"/.test(h0) && !h0.replace(/srcdoc="[^"]*"/g, '').includes('Profiter de mon offre'), 'le courriel n’est plus collé dans la page du tableau');
+      const pg = require('../src/courriels').page('Sujet', '<p>x</p>');
+      assert.ok(pg.includes('content="light only"') && pg.includes('bgcolor="#F6F1EA"') && pg.includes('padding:30px 32px 10px;background:#F6F1EA;color:#2C2724') && pg.includes('cdn.klaviyomail.com/company/RSwqpA/images/'), 'couleurs sur chaque cellule, mode clair déclaré, logo');
+      let r0 = await post('/equipe/offre-fidelite', { ...f0, etape: 'envoyer' }, { cookie });
+      assert.strictEqual(r0.status, 303);
+      const of = db2.prepare('SELECT * FROM offres_fidelite ORDER BY id DESC').get();
+      assert.ok(recus.length === 1 && recus[0].variantId === 112 && recus[0].pourcentage === 0.15 && recus[0].code === of.code, 'code Shopify : 15 % sur la variante 20 stations');
+      const heures = (Date.parse(recus[0].fin) - Date.parse(recus[0].debut)) / 3600e3;
+      assert.ok(heures > 23.9 && heures <= 24.01, 'le code finit 24 heures plus tard');
+      assert.deepStrictEqual([of.prix, of.prix_regulier, of.courriel, of.offre], [1870, 2200, 'val@carbonliving.care', 'momentum20']);
+      // Le lien mène au paiement avec le code, pour cette variante seulement
+      r0 = await fetch(`${base}/offre/${of.jeton}`, { redirect: 'manual' });
+      const loc0 = r0.headers.get('location');
+      assert.ok(r0.status === 302 || r0.status === 303, 'redirection');
+      assert.ok(loc0.startsWith('https://ankhora.care/cart/112:1?') && loc0.includes('discount=' + of.code), 'paiement avec le code : ' + loc0);
+      h0 = await (await fetch(`${base}/equipe/offre-fidelite`, { headers: { cookie } })).text();
+      assert.ok(h0.includes('Active jusqu’au') && h0.includes('Momentum · 20 stations'), 'liste des offres');
+      // Après 24 heures, le lien s'éteint
+      db2.prepare("UPDATE offres_fidelite SET expire_le = ? WHERE id = ?").run(new Date(Date.now() - 60e3).toISOString(), of.id);
+      r0 = await fetch(`${base}/offre/${of.jeton}`, { redirect: 'manual' });
+      h0 = await r0.text();
+      assert.ok(r0.status === 410 && h0.includes('Cette offre a pris fin') && h0.includes('450 324-0369'), 'lien éteint après 24 heures');
+      // Une offre utilisée (le code est sur une commande) ne sert plus
+      db2.prepare("UPDATE offres_fidelite SET expire_le = ? WHERE id = ?").run(new Date(Date.now() + 3600e3).toISOString(), of.id);
+      await AC0.synchroniser(db2, { gql: async () => ({ orders: { pageInfo: { hasNextPage: false }, nodes: [{ name: '#AK3001', email: 'val@carbonliving.care', createdAt: new Date().toISOString(), cancelledAt: null, tags: [], sourceName: 'web', discountCodes: [of.code], billingAddress: { firstName: 'Val', lastName: 'Essai' }, lineItems: { nodes: [{ id: 'gid-fid1', title: 'Ankhora Momentum · Carte partageable', variantTitle: '20 stations', quantity: 1, originalTotalSet: { shopMoney: { amount: '1870' } }, sellingPlan: null }] } }] } }) }, 'ankhora', '2026-01-01');
+      assert.strictEqual(db2.prepare('SELECT numero FROM offres_fidelite WHERE id = ?').get(of.id).numero, 'AK3001', 'offre marquée utilisée');
+      h0 = await (await fetch(`${base}/offre/${of.jeton}`, { redirect: 'manual' })).text();
+      assert.ok(h0.includes('déjà été utilisée'), 'lien utilisé');
+      // Retirer une offre : le code est retiré de Shopify et le lien s'éteint
+      await post('/equipe/offre-fidelite', { nom: 'Val Essai', courriel: 'val@carbonliving.care', offre: 'living', etape: 'envoyer' }, { cookie });
+      const of2 = db2.prepare('SELECT * FROM offres_fidelite ORDER BY id DESC').get();
+      assert.deepStrictEqual([of2.prix, of2.variant_id], [7650, '120'], 'Living à 7 650 $');
+      await post('/equipe/offre-fidelite/retirer', { id: String(of2.id) }, { cookie });
+      assert.ok(retires.includes('gid://shopify/DiscountCodeNode/77') && db2.prepare('SELECT retiree_le FROM offres_fidelite WHERE id = ?').get(of2.id).retiree_le, 'offre retirée');
+      // Un produit qui n'est pas en vente en ligne (Elevation en brouillon) : le tableau le dit au lieu d'envoyer un lien qui ne marcherait pas
+      h0 = await (await post('/equipe/offre-fidelite', { nom: 'Val Essai', courriel: 'val@carbonliving.care', offre: 'elevation' }, { cookie })).text();
+      assert.ok(h0.includes('n’est pas en vente sur ankhora.care'), 'Elevation pas encore en ligne');
+      // Les offres sur place du POS sont reconnues
+      assert.deepStrictEqual(['Ankhora Momentum · Offre sur place', 'Ankhora Elevation · Offre sur place', 'Ankhora Living · Offre sur place'].map((t) => SH0.handleDuTitre(t)), ['ankhora-momentum', 'ankhora-elevation', 'ankhora-living-sur-place']);
+      const CL0 = require('../src/clients');
+      assert.deepStrictEqual([CL0.genre({ handle: 'ankhora-living-sur-place' }), CL0.stationsCarte({ variante: '40 stations', quantite: 1 })], ['living', 40]);
+      SH0.prixPublics.test = null; SH0.creerCodeFidelite.test = null; SH0.creerCodeFidelite.retrait = null;
+    }
     // V8.7 (Val, 25 déc. 2026) : après la date limite, les journées ni vécues ni réservées deviennent un rabais au prorata (4 saisons : 25 % par journée),
     // sur un parcours à prix régulier seulement ; le surplus est gardé pour un autre parcours
     {
@@ -1327,6 +1519,8 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
     const AC2 = require('../src/achats'); const CL = require('../src/clients');
     const moi = 'cliente.test@carbonliving.care';
     const auj = L.today();
+    // V8.8 : cette carte suit l'ancienne règle (achetée avant la nouvelle règle Momentum)
+    db2.prepare("UPDATE reglages SET valeur = ? WHERE cle = 'momentum_decouverte_depuis'").run(JSON.stringify(L.addDays(auj, 1)));
     AC2.enregistrer(db2, { cle: 'ankhora:mom1', ligne_id: 'gid://shopify/LineItem/mom1', source: 'ankhora', numero: 'AK9001', nom: 'Val Test', courriel: moi, libelle: 'Ankhora Momentum · Carte partageable · 10 stations', produit: 'ankhora-momentum', handle: 'ankhora-momentum', variante: '10 stations', quantite: 1, montant: 1200, date_achat: auj });
     AC2.enregistrer(db2, { cle: 'ankhora:liv1', ligne_id: 'gid://shopify/LineItem/liv1', source: 'ankhora', numero: 'AK9002', nom: 'Val Test', courriel: moi, libelle: 'Ankhora Living · L’abonnement annuel', produit: 'ankhora-living', handle: 'ankhora-living', variante: 'En une fois', quantite: 1, montant: 9000, date_achat: auj });
     const mom = db2.prepare("SELECT * FROM achats WHERE numero = 'AK9001'").get();
