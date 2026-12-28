@@ -1224,6 +1224,18 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       await post('/equipe/ressenti/accord', { k: 'val@carbonliving.care', statut: 'non', confirme: '1', retour: '/equipe/clients/fiche?k=val%40carbonliving.care' }, { cookie });
       assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM ressentis WHERE cle = 'val@carbonliving.care'").get().n, 0, 'notes effacées');
       assert.strictEqual((await fetch(`${base}/ressenti/${jeton1}`)).status, 410, 'lien éteint');
+      // V9.1 (Val, 28 déc. 2026) : une réservation faite par l'équipe montre le prénom de la personne connectée, pas « l'équipe »
+      {
+        let dP = L.addDays(L.today(), 40); while (!settings(db2).jours_ouverts.includes(L.weekday(dP))) dP = L.addDays(dP, 1);
+        const rP = await post('/equipe/reserver', { date: dP, produit: 'ankhora-signature', etat: 'Calme & Régulation', nom: 'Val Essai Par', courriel: 'val@carbonliving.care', personnes: '1', hors: '1' }, { cookie });
+        assert.strictEqual(rP.status, 303, 'réservation par l’équipe');
+        assert.strictEqual(db2.prepare("SELECT par FROM reservations WHERE nom = 'Val Essai Par'").get().par, 'Valérie');
+        const hP = await (await fetch(`${base}/equipe?date=${dP}`, { headers: { cookie } })).text();
+        assert.ok(hP.includes('<dt>Réservée</dt><dd>par Valérie</dd>') && !hP.includes('<dd>par l’équipe</dd>'), 'Réservée par Valérie');
+        db2.prepare("INSERT INTO utilisateurs (nom, courriel, role) VALUES ('Karine Essai', 'val+karine@carbonliving.care', 'equipe')").run();
+        const idPr = { id: Number(db2.prepare("INSERT INTO prospects (cle, source, prenom) VALUES ('test:karine', 'equipe', 'Prospect Essai')").run().lastInsertRowid) };
+        { const hA = await (await fetch(`${base}/equipe/prospects/fiche?id=${idPr.id}`, { headers: { cookie } })).text(); assert.ok(hA.includes('<option value="Karine">Karine</option>'), 'Karine dans « Assigné à » dès qu’elle a son accès'); db2.prepare('DELETE FROM prospects WHERE id = ?').run(idPr.id); db2.prepare("DELETE FROM utilisateurs WHERE courriel = 'val+karine@carbonliving.care'").run(); }
+      }
       // Les noms des notes se changent dans Réglages, sans perdre les notes déjà prises
       assert.deepStrictEqual(RS0.notes({ ressenti_notes: [{ nom: 'Énergie' }, { nom: 'Sommeil' }, { nom: 'Détente' }, { nom: 'Concentration' }] }).map((n) => n.nom)[2], 'Détente');
       h1 = await (await fetch(`${base}/equipe/reglages`, { headers: { cookie } })).text();
