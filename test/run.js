@@ -102,7 +102,8 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
   delete require.cache[require.resolve('../src/server')];
   const { createApp } = require('../src/server');
   const db2 = open(':memory:');
-  const srv = http.createServer(createApp(db2)).listen(0);
+  const app2 = createApp(db2);
+  const srv = http.createServer(app2).listen(0);
   const base = `http://127.0.0.1:${srv.address().port}`;
   const post = (p, data, h = {}) => fetch(base + p, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...h }, body: new URLSearchParams(data) });
 
@@ -1136,6 +1137,98 @@ assert.strictEqual(shopify.normaliserNumero('drop table'), null);
       h9 = await (await post('/reserver/confirmer', { ...f9, ...champs9, repas_ok: '1', plage: plage9 })).text();
       assert.ok(h9.includes('C’est réservé'), 'sans limite : la troisième du mois passe');
       db2.prepare("UPDATE reservations SET statut = 'annulee' WHERE ligne_id LIKE ?").run(ae.ligne_id + '%');
+    }
+    // V9.1 (Val, 28 déc. 2026) : ressenti de 0 à 10 à l'arrivée, à la fin, puis 3 jours après par courriel ; dans la fiche, et sans nom dans les Indicateurs
+    {
+      const RS0 = require('../src/ressentis');
+      const ins = db2.prepare("INSERT INTO reservations (date, produit, nom, courriel, personnes, source) VALUES (?, ?, ?, ?, 1, 'equipe')");
+      const jV = L.addDays(L.today(), -3);
+      const idV = Number(ins.run(jV, 'ankhora-exploration', 'Val Essai', 'val@carbonliving.care').lastInsertRowid);
+      let h1 = await (await fetch(`${base}/equipe?date=${jV}`, { headers: { cookie } })).text();
+      assert.ok(h1.includes(`id="ressenti-${idV}"`) && h1.includes('Voir la phrase à dire à Val') && h1.includes('changer d’idée en tout temps') && h1.includes('vous montrer vos notes'), 'la phrase à dire est derrière un clic');
+      // Elle accepte et Elle refuse : deux boutons égaux, côte à côte, du même style que les autres ; « Elle accepte » ouvre la fenêtre des 4 notes
+      const bloc1 = h1.slice(h1.indexOf(`id="ressenti-${idV}"`), h1.indexOf('</li>', h1.indexOf(`id="ressenti-${idV}"`)));
+      assert.ok(/<div class="jact rs-2"><button type="button" class="btn btn--sm" onclick="document.getElementById\('rs-arrivee-\d+'\).showModal\(\)">Elle accepte<\/button><form[^>]*>.*?<button class="btn btn--sm">Elle refuse<\/button>/.test(bloc1), 'boutons côte à côte, pleins orange comme + Ajouter un soin');
+      assert.ok(bloc1.includes('<dialog class="rs-dlg" id="rs-arrivee-') && bloc1.includes('name="accord" value="oui"') && bloc1.includes('name="n3" value="10"'), 'fenêtre des 4 notes');
+      // Sans accord, rien ne s'enregistre
+      let r1 = await post('/equipe/ressenti', { reservation_id: String(idV), moment: 'arrivee', n0: '4' }, { cookie });
+      assert.strictEqual(r1.status, 400, 'pas de note sans accord');
+      assert.strictEqual(db2.prepare('SELECT COUNT(*) n FROM ressentis').get().n, 0);
+      // « Elle accepte » : l'accord et les notes d'avant partent ensemble de la fenêtre
+      r1 = await post('/equipe/ressenti', { reservation_id: String(idV), moment: 'arrivee', accord: 'oui', n0: '4', n1: '5', n2: '7', n3: '3', retour: `/equipe?date=${jV}` }, { cookie });
+      assert.strictEqual(r1.status, 303);
+      assert.strictEqual(RS0.consentement(db2, 'val@carbonliving.care').statut, 'oui');
+      h1 = await (await fetch(`${base}/equipe?date=${jV}`, { headers: { cookie } })).text();
+      assert.ok(h1.includes('Noter après') && h1.includes('Changer avant') && h1.includes('id="rs-fin-') && h1.includes('Énergie') && h1.includes('0 = aucune') && h1.includes('prévu le'), 'mini tableau, et la fenêtre se rouvre pour la fin');
+      r1 = await post('/equipe/ressenti', { reservation_id: String(idV), moment: 'fin', n0: '7', n1: '6', n2: '3', n3: '6' }, { cookie });
+      assert.strictEqual(r1.status, 303);
+      let x1 = RS0.deReservation(db2, idV);
+      assert.deepStrictEqual([RS0.valeursDe(x1.arrivee), RS0.valeursDe(x1.fin)], [[4, 5, 7, 3], [7, 6, 3, 6]], 'notes enregistrées');
+      r1 = await post('/equipe/ressenti', { reservation_id: String(idV), moment: 'arrivee', n0: '11' }, { cookie });
+      assert.strictEqual(r1.status, 400, 'une note va de 0 à 10');
+      // Le courriel du 3e jour arrive désactivé : rien ne part avant le oui de Val
+      const C0 = require('../src/courriels');
+      assert.strictEqual(C0.modele(db2, 'sondage_ressenti').actif, 0, 'désactivé au départ');
+      const partis = [];
+      const faux = async (courriel, cle, c) => { partis.push({ courriel, cle, ...c }); return true; };
+      assert.strictEqual(await app2.envoyerSondages(faux, { forcer: true }), 0, 'rien ne part tant que le modèle est désactivé');
+      db2.prepare("UPDATE courriels SET actif = 1 WHERE cle = 'sondage_ressenti'").run();
+      assert.strictEqual(await app2.envoyerSondages(faux, { forcer: true }), 1);
+      assert.strictEqual(await app2.envoyerSondages(faux, { forcer: true }), 0, 'une seule fois par visite');
+      const m1 = partis[0];
+      assert.ok(m1.courriel === 'val@carbonliving.care' && m1.sujet === 'Comment allez-vous depuis votre visite ?' && m1.html.includes('Donner mes notes d’aujourd’hui') && m1.html.includes('Merci pour votre visite chez Ankhora le ') && m1.html.includes('L’équipe Ankhora'), 'courriel du 3e jour');
+      // Le courriel montre son avant et son après, avec le même habillage que les autres (logo, couleurs)
+      assert.ok(m1.html.includes('Votre journée en chiffres') && m1.html.includes('<b>Énergie :</b> 4 avant, 7 après') && m1.html.includes('<b>Tension :</b> 7 avant, 3 après'), 'avant et après dans le courriel');
+      assert.ok(m1.html.includes('cdn.klaviyomail.com/company/RSwqpA/images/') && m1.html.includes('S’ancrer pour s’élever') && m1.html.includes('bgcolor="#F6F1EA"'), 'même gabarit que les autres courriels');
+      const jeton1 = (m1.html.match(/\/ressenti\/([A-Za-z0-9_-]+)/) || [])[1];
+      assert.ok(jeton1, 'lien personnel du sondage');
+      h1 = await (await fetch(`${base}/equipe?date=${jV}`, { headers: { cookie } })).text();
+      assert.ok(h1.includes('Courriel du 3e jour : envoyé le') && h1.includes('pas encore de réponse'), 'état du courriel dans la carte');
+      // La cliente répond
+      h1 = await (await fetch(`${base}/ressenti/${jeton1}`)).text();
+      assert.ok(h1.includes('Bonjour Val') && h1.includes('name="n0"') && h1.includes('Envoyer mes notes') && h1.includes('Lors de votre visite : 4 avant, 7 après'), 'page du sondage, avec ses notes de la journée');
+      r1 = await post(`/ressenti/${jeton1}`, { n0: '8', n1: '8', n2: '2', n3: '8', commentaire: 'Merci, je dors mieux.' });
+      h1 = await r1.text();
+      assert.ok(r1.status === 200 && h1.includes('Merci Val') && h1.includes('Aujourd’hui') && h1.includes('Choisir ma prochaine visite'), 'page de merci avec avant et après');
+      assert.ok(!h1.includes('Laisser un avis Google'), 'pas de bouton Google sans lien dans Réglages');
+      x1 = RS0.deReservation(db2, idV);
+      assert.deepStrictEqual(RS0.valeursDe(x1.apres), [8, 8, 2, 8]);
+      assert.ok(x1.sondage.repondu_le && x1.apres.commentaire === 'Merci, je dors mieux.' && x1.apres.source === 'sondage');
+      setSetting(db2, 'lien_avis_google', 'https://g.page/r/exemple/review');
+      h1 = await (await post(`/ressenti/${jeton1}`, { n0: '8', n1: '8', n2: '2', n3: '8', commentaire: 'Merci, je dors mieux.' })).text();
+      assert.ok(h1.includes('Laisser un avis Google'), 'avis Google offert à tout le monde, quelles que soient les notes');
+      setSetting(db2, 'lien_avis_google', '');
+      // Dans la fiche de la cliente : chaque visite avec sa date, son parcours, avant, après, 3 jours, l'état du courriel et le commentaire
+      h1 = await (await fetch(`${base}/equipe/clients/fiche?k=val%40carbonliving.care`, { headers: { cookie } })).text();
+      assert.ok(h1.includes('Ressenti de 0 à 10') && h1.includes('3 jours après') && h1.includes('Progrès') && h1.includes('répondu le') && h1.includes('Merci, je dors mieux.') && h1.includes('Retirer son accord'), 'fiche de la cliente : mini tableau avant, après, 3 jours');
+      // Indicateurs : sans nom, et rien sous 5 personnes
+      let hi = await (await fetch(`${base}/equipe/indicateurs?du=${L.addDays(jV, -1)}&au=${L.today()}`, { headers: { cookie } })).text();
+      assert.ok(hi.includes('Ressenti des clientes, sans nom') && hi.includes('au moins 5 personnes'), 'pas de moyenne sous 5 personnes');
+      for (let i = 0; i < 4; i++) {
+        const id = Number(ins.run(jV, 'ankhora-signature', 'Personne ' + i, `p${i}@test.invalid`).lastInsertRowid);
+        RS0.consentir(db2, `p${i}@test.invalid`, 'oui', { qui: 'Test' });
+        RS0.enregistrer(db2, { reservation_id: id, cle: `p${i}@test.invalid`, moment: 'arrivee', valeurs: [4, 4, 8, 4] });
+        RS0.enregistrer(db2, { reservation_id: id, cle: `p${i}@test.invalid`, moment: 'fin', valeurs: [8, 7, 3, 7] });
+      }
+      hi = await (await fetch(`${base}/equipe/indicateurs?du=${L.addDays(jV, -1)}&au=${L.today()}`, { headers: { cookie } })).text();
+      assert.ok(hi.includes('Fin − arrivée') && hi.includes('5 personnes') && !hi.includes('Personne 0') && !hi.includes('p0@test.invalid'), 'moyennes sans aucun nom');
+      const sy = RS0.synthese(db2, L.addDays(jV, -1), L.today());
+      assert.strictEqual(Math.round(sy.moyennes[0].arrivee.moyenne * 10) / 10, 4, 'moyenne de l’énergie à l’arrivée');
+      // La phrase sur la prochaine visite : rien de commercial pour quelqu'un venu avec un cadeau
+      const C1 = require('../src/clients'); const AC1 = require('../src/achats');
+      const pv = RS0.prochaineVisite(db2, { id: -1, courriel: 'cadeau@test.invalid' }, { CL: C1, AC: AC1, lienEspace: 'x', lienSite: 'y' });
+      assert.strictEqual(pv, 'Au plaisir de vous accueillir à nouveau.');
+      // Retirer son accord efface ses notes et éteint son lien
+      r1 = await post('/equipe/ressenti/accord', { k: 'val@carbonliving.care', statut: 'non', retour: '/equipe/clients/fiche?k=val%40carbonliving.care' }, { cookie });
+      assert.strictEqual(RS0.consentement(db2, 'val@carbonliving.care').statut, 'oui', 'sans la case cochée, rien ne change');
+      await post('/equipe/ressenti/accord', { k: 'val@carbonliving.care', statut: 'non', confirme: '1', retour: '/equipe/clients/fiche?k=val%40carbonliving.care' }, { cookie });
+      assert.strictEqual(db2.prepare("SELECT COUNT(*) n FROM ressentis WHERE cle = 'val@carbonliving.care'").get().n, 0, 'notes effacées');
+      assert.strictEqual((await fetch(`${base}/ressenti/${jeton1}`)).status, 410, 'lien éteint');
+      // Les noms des notes se changent dans Réglages, sans perdre les notes déjà prises
+      assert.deepStrictEqual(RS0.notes({ ressenti_notes: [{ nom: 'Énergie' }, { nom: 'Sommeil' }, { nom: 'Détente' }, { nom: 'Concentration' }] }).map((n) => n.nom)[2], 'Détente');
+      h1 = await (await fetch(`${base}/equipe/reglages`, { headers: { cookie } })).text();
+      assert.ok(h1.includes('name="ressenti_nom_2"') && h1.includes('plus bas, c’est mieux') && h1.includes('name="lien_avis_google"'), 'Réglages du ressenti');
+      db2.prepare("UPDATE courriels SET actif = 0 WHERE cle = 'sondage_ressenti'").run();
     }
     // V9.0 (Val, 26 déc. 2026) : offre fidélité de 24 heures : un lien personnel à 15 %, bon une seule fois, qui s'éteint seul
     {
