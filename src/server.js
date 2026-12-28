@@ -45,6 +45,8 @@ function createApp(db) {
   RP.init(db);
   C.init(db);
   RS.init(db);
+  // V9.1 (Val, 28 déc. 2026) : chaque réservation faite par l'équipe garde le prénom de la personne connectée
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'par'").get()) db.exec('ALTER TABLE reservations ADD COLUMN par TEXT');
   try { AC.corrigerPromos(db); } catch (e) { console.error('Promos :', e.message); } // V8.6
   A.utiliserDb(db);
   INV.init(db);
@@ -267,8 +269,11 @@ function createApp(db) {
       </tbody></table></div>` : '<p class="muted">Aucun prospect pour l’instant. Importez la liste de GoHighLevel ou d’une pub Meta.</p>'}`, { equipe: true });
   }
   // V6.2 (Valérie, 14 déc. 2026) : la personne assignée se choisit dans un menu, avec « Autre » pour écrire un autre nom
-  const ASSIGNES = ['Mélanie', 'Valérie', 'Juliette'];
+  // V9.1 (Val, 28 déc. 2026) : les prénoms viennent des accès de l'équipe ; une nouvelle personne (ex. Karine) paraît dès qu'elle a son accès
+  const prenomDe = (u) => String((u && u.nom) || '').trim().split(/[\s(]+/)[0] || 'l’équipe';
+  const assignes = () => [...new Set(['Mélanie', 'Valérie', 'Juliette', ...AU.liste(db).filter((u) => u.actif).map((u) => prenomDe(u))].filter((n) => n && n !== 'l’équipe'))];
   function choixAssigne(actuel) {
+    const ASSIGNES = assignes();
     const v = String(actuel || '').trim();
     const ancien = v && !ASSIGNES.includes(v);
     return `<select name="assigne_choix" id="assigne_choix" onchange="var o=document.getElementById('assigne_autre_b');o.style.display=this.value==='__autre'?'':'none';if(this.value==='__autre')document.getElementById('assigne_autre').focus()">
@@ -1788,7 +1793,7 @@ function createApp(db) {
         <div class="jc-res">
           <dl>
             <div><dt>Commande</dt><dd>${esc(r.commande || '—')}</dd></div>
-            <div><dt>Réservée</dt><dd>${r.source === 'client' ? 'en ligne, par le client' : 'par l’équipe'}</dd></div>
+            <div><dt>Réservée</dt><dd>${r.source === 'client' ? 'en ligne, par le client' : 'par ' + esc(r.par || 'l’équipe')}</dd></div>
             <div><dt>Confirmation</dt><dd>${!r.courriel ? 'aucun courriel' : r.confirmation_le ? `envoyée le ${esc(heureLocale(r.confirmation_le))}` : '<em class="jw">pas encore envoyée</em>'}</dd></div>
             ${r.note ? `<div><dt>Note</dt><dd>${esc(r.note)}</dd></div>` : ''}
             ${r.corrige ? `<div><dt>Corrigée</dt><dd>${esc(r.corrige)}</dd></div>` : ''}
@@ -2462,7 +2467,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       ${ech.length ? `<div class="card"><p class="lbl">Mes codes</p><table><thead><tr><th>Date</th><th>Code</th><th>Points</th><th></th></tr></thead><tbody>${ech.map((e) => `<tr><td>${esc(e.cree_le.slice(0, 10))}</td><td><b>${esc(e.code || '')}</b><br><span class="muted">${esc(e.note || '')}</span></td><td>${pts(e.points)}</td><td>${e.code ? `<a href="${SITE()}/discount/${encodeURIComponent(e.code)}?redirect=${encodeURIComponent(settings(db).amb_redirect || '/')}">Utiliser</a>` : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
       <div class="card"><p class="lbl">Les gens qui ont commandé grâce à mon lien</p>
         ${b.ventes.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Client</th><th>Achat</th><th>Points</th></tr></thead><tbody>${b.ventes.map((v) => `<tr><td>${esc(v.date)}</td><td>${esc(prenomInitiale(v.client))}</td><td>${dollars(v.montant)}</td><td>${v.points ? '+ ' + pts(v.points) : `<span class="muted">${esc(v.raison)}</span>`}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Personne encore. Ton premier partage, c’est maintenant.</p>'}
-        ${b.echanges.filter((e) => e.type === 'ajustement').map((e) => `<p class="muted">${esc(e.cree_le.slice(0, 10))} · ${e.points > 0 ? '+ ' : ''}${pts(e.points)} points ajoutés par l’équipe${e.note ? ' : ' + esc(e.note) : ''}</p>`).join('')}</div>
+        ${b.echanges.filter((e) => e.type === 'ajustement').map((e) => `<p class="muted">${esc(e.cree_le.slice(0, 10))} · ${e.points > 0 ? '+ ' : ''}${pts(e.points)} points ajoutés par ${esc(e.qui ? prenomDe({ nom: e.qui }) : 'l’équipe')}${e.note ? ' : ' + esc(e.note) : ''}</p>`).join('')}</div>
       <div class="card"><p class="lbl">Mes commandes</p>
         ${mes.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Commande</th><th>Achat</th><th>Montant</th></tr></thead><tbody>${mes.map((v) => `<tr><td>${esc(v.date)}</td><td>${esc(v.numero)}</td><td>${v.lignes.map((l) => esc(l.titre)).join('<br>')}</td><td>${dollars(v.sous_total)}${v.annule ? ' <span class="muted">(annulée)</span>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Aucune commande à ton courriel sur ankhora.care pour l’instant.</p>'}</div>
       <form method="post" action="/ambassadeur/profil" class="card"><p class="lbl">Mon profil</p><h2>${esc(a.prenom)} ${esc(a.nom)}</h2>
@@ -3613,7 +3618,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
             <td><a href="/equipe?date=${r.date}"><b>${esc(L.longDate(r.date))}</b></a>${r.statut === 'annulee' ? ' <span class="pill pill--e">annulée</span>' : ''}</td>
             <td><b>${esc(r.nom)}</b>${r.personnes > 1 ? ` <span class="pill">${r.personnes} pers.</span>` : ''}<br><span class="muted">${esc(r.telephone || '')} ${esc(r.courriel || '')}</span></td>
             <td>${esc(r.produit_nom)}${r.etat ? `<br><span class="muted">${esc(r.etat)}</span>` : ''}${r.espace_nom ? `<br><span class="pill pill--e">${esc(r.espace_nom)}</span>` : ''}</td>
-            <td>${esc(r.commande || '')}<br><span class="muted">${r.source === 'client' ? 'en ligne' : 'équipe'}</span></td>
+            <td>${esc(r.commande || '')}<br><span class="muted">${r.source === 'client' ? 'en ligne' : esc(r.par || 'équipe')}</span></td>
             <td>${r.statut === 'annulee' ? '' : `<a class="btn btn--line btn--sm" href="/equipe/modifier?id=${r.id}">Modifier</a>`}</td></tr>`).join('');
           const lignesC = nonRes.map((c) => `<tr><td><b>${esc(c.name)}</b><br><span class="muted">${esc(L.longDate(c.creee.slice(0, 10)))}</span></td>
             <td><b>${esc(c.nom)}</b><br><span class="muted">${esc(c.telephone)} ${esc(c.email)}</span></td>
@@ -3636,6 +3641,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
             note: f.note, source: 'equipe', horsCapacite: Boolean(f.hors), plage: f.plage || null,
           });
           if (!r.ok) return send(res, 409, pageJournee(f.date, null, r.raison + ' Cochez « Réserver même si… » pour passer outre.', moi));
+          db.prepare('UPDATE reservations SET par = ? WHERE id = ?').run(prenomDe(moi), r.id);
           R.remplacer(db, r.id, R.depuisFormulaire(f));
           AC.lier(db);
           const repris = (f.commande || '').trim() ? S.reprendreEnAttente(db, r.id, { commande: f.commande.trim().toUpperCase() }) : 0;
@@ -3831,7 +3837,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           const retour = /^\/equipe[\w/?=&#%.:-]*$/.test(f.retour || '') ? f.retour : '/equipe';
           if (!k) return redirect(res, retour);
           if (f.statut === 'non' && !r && !f.confirme) return redirect(res, retour);
-          RS.consentir(db, k, f.statut, { comment: 'verbal', qui: moi.nom });
+          RS.consentir(db, k, f.statut, { comment: 'verbal', qui: prenomDe(moi) });
           return redirect(res, retour);
         }
         if (p === '/equipe/ressenti' && req.method === 'POST') {
@@ -3840,8 +3846,8 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           const retour = /^\/equipe[\w/?=&#%.:-]*$/.test(f.retour || '') ? f.retour : '/equipe';
           if (!r || !['arrivee', 'fin'].includes(f.moment)) return redirect(res, retour);
           // « Elle accepte » ouvre la fenêtre : l'accord et ses notes d'arrivée s'enregistrent ensemble
-          if (f.accord === 'oui') RS.consentir(db, CL.cle(r), 'oui', { comment: 'verbal', qui: moi.nom });
-          try { RS.enregistrer(db, { reservation_id: r.id, cle: CL.cle(r), moment: f.moment, valeurs: [0, 1, 2, 3].map((i) => f['n' + i]), qui: moi.nom }); }
+          if (f.accord === 'oui') RS.consentir(db, CL.cle(r), 'oui', { comment: 'verbal', qui: prenomDe(moi) });
+          try { RS.enregistrer(db, { reservation_id: r.id, cle: CL.cle(r), moment: f.moment, valeurs: [0, 1, 2, 3].map((i) => f['n' + i]), qui: prenomDe(moi) }); }
           catch (e) { return send(res, 400, pageJournee(r.date, null, e.message, moi)); }
           return redirect(res, retour);
         }
