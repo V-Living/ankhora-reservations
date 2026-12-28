@@ -236,6 +236,26 @@ Vous avez une question, ou vous préférez en parler de vive voix ? Appelez-nous
 
 Au plaisir de vous revoir,
 L’équipe Ankhora` },
+  // V9.1 (Val, 28 déc. 2026) : 3 jours après la visite, merci, les 4 notes, un commentaire, et la prochaine visite. Désactivé au départ : rien ne part avant le oui de Val.
+  sondage_ressenti: { nom: 'Après la visite · Ressenti 3 jours plus tard', sujet: 'Comment allez-vous depuis votre visite ?', optionnel: true, inactif: true,
+    variables: { prenom: 'Prénom', date_visite: 'Jour de la visite', parcours: 'Parcours vécu', mes_notes: 'Ses notes avant et après le parcours (rien si elle n’a pas noté)', lien_sondage: 'Lien personnel du sondage (14 jours)', prochaine_visite: 'Sa prochaine visite (selon ce qui lui reste, ou rien de commercial pour un cadeau)' },
+    corps: `Bonjour {{prenom}},
+
+Merci pour votre visite chez Ankhora {{date_visite}}. On pense à vous.
+
+{{mes_notes}}
+
+## Et aujourd’hui ?
+Trois jours plus tard, comment vous sentez-vous ? Les mêmes quatre notes de 0 à 10, pour voir ce qui a bougé depuis votre journée. Ça prend une minute.
+
+[bouton: Donner mes notes d’aujourd’hui]({{lien_sondage}})
+
+Un mot sur votre journée ? Il y a une place pour vos commentaires à la fin. On les lit tous, et ils sont les bienvenus.
+
+{{prochaine_visite}}
+
+Merci encore de votre confiance,
+L’équipe Ankhora` },
   client_acces: { nom: 'Mon espace · Créer son compte ou nouveau mot de passe', sujet: 'Votre espace Ankhora',
     variables: { lien: 'Lien pour choisir le mot de passe (24 h)' },
     corps: `Bonjour,
@@ -267,8 +287,9 @@ function init(db) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('reservations') WHERE name = 'confirmation_le'").get()) db.exec('ALTER TABLE reservations ADD COLUMN confirmation_le TEXT');
   const ins = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps) VALUES (?, ?, ?, ?)');
   for (const [k, d] of Object.entries(DEFAUTS)) ins.run(k, d.nom, d.sujet, d.corps);
-  const insS = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps, actif) VALUES (?, ?, ?, ?, 1)');
-  for (const [k, d] of Object.entries(SPECIAUX)) insS.run(k, d.nom, d.sujet, d.corps);
+  const insS = db.prepare('INSERT OR IGNORE INTO courriels (cle, nom, sujet, corps, actif) VALUES (?, ?, ?, ?, ?)');
+  // V9.1 : un modèle « inactif » arrive désactivé (le sondage après la visite part seulement quand Val l'active)
+  for (const [k, d] of Object.entries(SPECIAUX)) insS.run(k, d.nom, d.sujet, d.corps, d.inactif ? 0 : 1);
   // V8 : ajoute une seule fois « Où te stationner » aux confirmations déjà enregistrées (le reste du texte de Val ne bouge pas)
   const fait = db.prepare("SELECT 1 FROM reglages WHERE cle = 'courriels_stationnement_v8'").get();
   if (!fait) {
@@ -460,6 +481,8 @@ const EXEMPLE = {
   parcours: 'Parcours exemple', etat: 'Calme & Régulation', espace: 'L’Expansive', personnes: '1', repas: '- Dîner : Poké saumon\n- Souper : Tofu bourguignon', soins: 'Crânio-sensoriel 45 min', gps: GPS,
   achat: '- Parcours Exploration · Recharge & Vitalité', lien_espace: 'https://reservations.ankhora.care/mon-espace', lien_reserver: 'https://reservations.ankhora.care/reserver',
   stationnement: stationnementPour('2027-01-09'), ajouts: '',
+  date_visite: 'le samedi 9 janvier 2027', mes_notes: '## Votre journée en chiffres\nVos notes de 0 à 10, à votre arrivée et à la fin du parcours :\n- **Énergie :** 4 avant, 7 après\n- **Sommeil :** 5 avant, 6 après\n- **Tension :** 7 avant, 3 après\n- **Concentration :** 3 avant, 6 après', lien_sondage: 'https://reservations.ankhora.care/ressenti/exemple',
+  prochaine_visite: '## Votre prochaine visite\nIl vous reste 6 stations sur votre carte Momentum. Avez-vous déjà choisi votre prochaine date ?\n\n[bouton: Choisir ma prochaine visite](https://reservations.ankhora.care/mon-espace)',
   code: 'JULIEX7K', lien_partage: 'https://reservations.ankhora.care/a/JULIEX7K', lien_portail: 'https://reservations.ankhora.care/ambassadeur/portail', lien: 'https://reservations.ankhora.care/',
 };
 /** Aperçu d'un modèle avec des valeurs d'exemple (document complet) */

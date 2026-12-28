@@ -23,6 +23,7 @@ const X = require('./xlsx');
 const ST = require('./stations');
 const PR = require('./prospects');
 const CD = require('./cadeaux');
+const RS = require('./ressentis');
 const ADDONS = { soin: 'ankhora-soin', nuit: 'ankhora-nuit' };
 // Empreinte de la clé du rapport (la clé elle-même n'est que dans la formule IMPORTDATA du Google Sheet)
 const CLE_RAPPORT_SHA256 = process.env.CLE_RAPPORT_SHA256 || '13cbd8309a3369b821a03621f32a9a7e396879feb52b4295b902f77b7527756a';
@@ -43,6 +44,7 @@ function createApp(db) {
   V.init(db);
   RP.init(db);
   C.init(db);
+  RS.init(db);
   try { AC.corrigerPromos(db); } catch (e) { console.error('Promos :', e.message); } // V8.6
   A.utiliserDb(db);
   INV.init(db);
@@ -181,6 +183,8 @@ function createApp(db) {
     if (synchro.ankhora && !synchro.ankhora.err) {
       try { const r = await E.apresAchat(db, C, A.envoyerClient); if (r.envoyes) synchro.ankhora.courriels = r.envoyes; } catch (e) { console.error('Après l’achat :', e.message); }
     }
+    // V9.1 : sondage du 3e jour (désactivé tant que Val ne l'a pas activé dans l'onglet Courriels)
+    try { const n = await envoyerSondages(); if (n) synchro.sondages = { quand, n }; } catch (e) { console.error('Sondage ressenti :', e.message); }
     // Ventes d'Ankhora (site et caisse) pour les indicateurs : le mois en cours et le précédent
     if (shopify.ankhora.configured()) {
       const debut = L.addDays(L.today(), -70).slice(0, 7) + '-01';
@@ -750,7 +754,7 @@ function createApp(db) {
         <label>Texte</label><textarea name="corps">${esc(m.corps)}</textarea>
         <p class="muted"><b>Mise en forme :</b> une ligne vide sépare les paragraphes · <code>## Titre</code> · <code>- puce</code> · <code>**gras**</code> · <code>[texte](https://lien)</code> · <code>[bouton: texte](https://lien)</code></p>
         <p class="muted"><b>Champs remplis automatiquement :</b> ${Object.entries(C.variablesPour(m.cle)).map(([k, d]) => `<code>{{${k}}}</code> ${esc(d)}`).join(' · ')}</p>
-        ${C.fixe(m.cle) ? '<p class="muted">Ce courriel part toujours, avec le texte enregistré ici.</p>' : `<label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>`}${m.cle === 'apres_achat' ? '<p class="muted">Part tout seul à chaque nouvelle commande ankhora.care, dans les 15 minutes, au courriel de la commande. Une commande de cartes cadeaux seulement ne le reçoit pas.</p>' : ''}
+        ${C.fixe(m.cle) ? '<p class="muted">Ce courriel part toujours, avec le texte enregistré ici.</p>' : `<label><input type="checkbox" name="actif" value="1" ${m.actif ? 'checked' : ''}> <b>Activé</b> : envoyer ce courriel aux clients</label>`}${m.cle === 'sondage_ressenti' ? '<p class="muted">Part tout seul 3 jours après la visite (après le départ, pour un soin nocturne), entre 9 h et 20 h, une seule fois, et seulement aux personnes qui ont accepté qu’on note leur ressenti à l’accueil. {{prochaine_visite}} s’écrit selon la personne : ce qui lui reste sur son forfait, une invitation à revenir si elle a déjà acheté chez Ankhora, ou seulement « Au plaisir de vous accueillir à nouveau » si elle est venue avec un cadeau.</p>' : ''}${m.cle === 'apres_achat' ? '<p class="muted">Part tout seul à chaque nouvelle commande ankhora.care, dans les 15 minutes, au courriel de la commande. Une commande de cartes cadeaux seulement ne le reçoit pas.</p>' : ''}
         <p><button class="btn" name="faire" value="enregistrer">Enregistrer</button> <button class="btn btn--line" name="faire" value="apercu">Voir l’aperçu</button>
         <button class="btn btn--line" name="faire" value="essai">M’envoyer un essai</button> <button class="btn btn--line" name="faire" value="origine" onclick="return confirm('Remettre le texte d’origine ?')">Texte d’origine</button></p>
       </div><div><p class="lbl">Aperçu (exemple)</p><iframe sandbox="" srcdoc="${esc(html)}" title="Aperçu du courriel"></iframe></div></div></form>`, { equipe: true });
@@ -1137,6 +1141,8 @@ function createApp(db) {
           <tr class="tot"><td>Total</td>${profs.map((p) => `<td>${ST.ETATS.reduce((s, e) => s + ((st.matrice[e] || {})[p] || 0), 0)}</td>`).join('')}<td>${ST.ETATS.reduce((s, e) => s + profs.reduce((t, p) => t + ((st.matrice[e] || {})[p] || 0), 0), 0)}</td></tr>
         </tbody></table></div>
       </section>
+
+      ${blocRessentiIndicateurs(P.du, P.au)}
 
       ${admin ? `<section>
         <h2 class="serif">Rentabilité et paie · ${esc(libMois)}</h2>
@@ -1591,6 +1597,133 @@ function createApp(db) {
       <p class="muted">Les annulations faites avant la version 5 n’ont ni date ni auteur.</p>`, { equipe: true });
   }
 
+
+  // ---------- V9.1 (Val, 28 déc. 2026) : ressenti de 0 à 10, à l'arrivée, à la fin, puis 3 jours après ----------
+  // L'équipe note dans la carte de la Journée (même plus tard : la Journée garde 30 jours). La fiche Clients et les Indicateurs lisent la même table.
+  const ACCORD_TEXTE = 'On aimerait noter votre ressenti de 0 à 10 : votre énergie, votre sommeil, votre tension et votre concentration, à votre arrivée et à la fin. Trois jours plus tard, on vous écrit pour vous montrer vos notes et vous demander comment vous allez. Ça nous aide à suivre vos progrès, et à montrer l’effet d’Ankhora, toujours sans votre nom. Seule l’équipe d’Ankhora voit vos notes. Vous pouvez refuser, et changer d’idée en tout temps. Êtes-vous d’accord ?';
+  function etatSondage(x, r) {
+    const sd = x.sondage;
+    if (sd && sd.repondu_le) return `répondu le ${esc(heureLocale(sd.repondu_le))}`;
+    if (sd) return `envoyé le ${esc(heureLocale(sd.envoye_le))}, pas encore de réponse`;
+    if (!r.courriel) return 'pas de courriel au dossier';
+    const fin = r.espace_id ? L.addDays(r.date, 1) : r.date;
+    const m = C.modele(db, 'sondage_ressenti');
+    return `prévu le ${esc(L.longDate(L.addDays(fin, RS.DELAI)))}${m && m.actif ? '' : ' (désactivé dans Courriels)'}`;
+  }
+  // Mini tableau : une ligne par note, colonnes Avant, Après, 3 jours après (lecture seule)
+  function miniRessenti(x, N, cols = ['arrivee', 'fin', 'apres'], progres = false) {
+    const v = (m, i) => RS.valeursDe(x[m])[i];
+    const ecart = (a, b, bas) => { if (a == null || b == null) return '–'; const d = b - a; const bien = bas ? d < 0 : d > 0; return `<b class="${d === 0 ? '' : bien ? 'rs-mieux' : 'rs-moins'}">${d > 0 ? '+' : ''}${d}</b>`; };
+    return `<table class="rs-t"><thead><tr><th></th>${cols.map((m) => `<th>${esc(RS.MOMENTS[m])}</th>`).join('')}${progres ? '<th>Progrès</th>' : ''}</tr></thead><tbody>${N.map((n, i) => `<tr><th>${esc(n.nom)}</th>${cols.map((m) => `<td>${v(m, i) ?? '–'}</td>`).join('')}${progres ? `<td>${ecart(v('arrivee', i), v('apres', i) ?? v('fin', i), n.bas)}</td>` : ''}</tr>`).join('')}</tbody></table>`;
+  }
+  // Fenêtre des 4 notes (même habillage que la fenêtre NOVA) : une rangée de 0 à 10 par note
+  function fenetreRessenti(r, date, moment, { accord = false } = {}) {
+    const N = RS.notes(settings(db));
+    const v = RS.valeursDe(RS.deReservation(db, r.id)[moment]);
+    const id = `rs-${moment}-${r.id}`;
+    const rangee = (n, i) => `<fieldset class="rs-q"><legend>${esc(n.nom)} <small>${n.bas ? '0 = aucune, 10 = beaucoup' : '0 = très bas, 10 = excellent'}</small></legend><div class="rs-ch">${Array.from({ length: 11 }, (_, k) => `<label><input type="radio" name="n${i}" value="${k}"${v[i] === k ? ' checked' : ''}><span>${k}</span></label>`).join('')}</div></fieldset>`;
+    return `<dialog class="rs-dlg" id="${id}" aria-labelledby="${id}-t"><form method="post" action="/equipe/ressenti">
+      <input type="hidden" name="reservation_id" value="${r.id}"><input type="hidden" name="moment" value="${moment}">${accord ? '<input type="hidden" name="accord" value="oui">' : ''}<input type="hidden" name="retour" value="/equipe?date=${date}#ressenti-${r.id}">
+      <p class="lbl">Ressenti · ${esc(RS.MOMENTS[moment].toLowerCase())} le parcours</p><h2 id="${id}-t">${esc(String(r.nom).split(' ')[0])}</h2>
+      ${N.map(rangee).join('')}
+      <div class="jact rs-2"><button class="btn btn--sm">Enregistrer</button><button type="button" class="btn btn--sm" onclick="this.closest('dialog').close()">Fermer</button></div></form></dialog>`;
+  }
+  const ouvrir = (id) => `document.getElementById('${id}').showModal()`;
+  function blocRessenti(r, date) {
+    const k = CL.cle(r);
+    const c = RS.consentement(db, k);
+    const N = RS.notes(settings(db));
+    const prenom = esc(String(r.nom).split(' ')[0]);
+    const phrase = `<details class="rs-dit"><summary>Voir la phrase à dire à ${prenom}</summary><p>« ${esc(ACCORD_TEXTE)} »</p></details>`;
+    const refuser = `<form method="post" action="/equipe/ressenti/accord"><input type="hidden" name="reservation_id" value="${r.id}"><input type="hidden" name="statut" value="non"><input type="hidden" name="retour" value="/equipe?date=${date}#ressenti-${r.id}"><button class="btn btn--sm">Elle refuse</button></form>`;
+    if (!c) return `<li id="ressenti-${r.id}"><span>Ressenti</span><div>${phrase}<div class="jact rs-2"><button type="button" class="btn btn--sm" onclick="${ouvrir(`rs-arrivee-${r.id}`)}">Elle accepte</button>${refuser}</div>${fenetreRessenti(r, date, 'arrivee', { accord: true })}</div></li>`;
+    if (c.statut === 'non') return `<li id="ressenti-${r.id}"><span>Ressenti</span><div><p class="rs-txt">A refusé le ${esc(heureLocale(c.quand))}. Rien n’est noté.</p>${phrase}<div class="jact jact--1"><button type="button" class="btn btn--sm" onclick="${ouvrir(`rs-arrivee-${r.id}`)}">Elle accepte maintenant</button></div>${fenetreRessenti(r, date, 'arrivee', { accord: true })}</div></li>`;
+    const x = RS.deReservation(db, r.id);
+    const btn = (m, a, b) => `<button type="button" class="btn btn--sm" onclick="${ouvrir(`rs-${m}-${r.id}`)}">${x[m] ? b : a}</button>`;
+    return `<li id="ressenti-${r.id}"><span>Ressenti</span><div>${miniRessenti(x, N)}
+      <p class="rs-txt">Courriel du 3e jour : ${etatSondage(x, r)}.${x.apres && x.apres.commentaire ? ` « ${esc(x.apres.commentaire)} »` : ''}</p>
+      <div class="jact rs-2">${btn('arrivee', 'Noter avant', 'Changer avant')}${btn('fin', 'Noter après', 'Changer après')}</div>
+      ${fenetreRessenti(r, date, 'arrivee')}${fenetreRessenti(r, date, 'fin')}</div></li>`;
+  }
+  // Courriel du 3e jour : part dans la synchro aux 15 minutes, entre 9 h et 20 h, seulement si le modèle est activé dans l'onglet Courriels
+  async function envoyerSondages(envoyer = A.envoyerClient, { forcer = false } = {}) {
+    const m = C.modele(db, 'sondage_ressenti');
+    if (!m || !m.actif) return 0;
+    const h = Number(new Date().toLocaleString('en-CA', { timeZone: L.TZ, hour: '2-digit', hour12: false }));
+    if (!forcer && (h < 9 || h >= 20)) return 0;
+    let n = 0;
+    for (const r of RS.aEnvoyer(db)) {
+      const jeton = RS.creerJeton(db, r);
+      const prenom = String(r.nom || '').split(' ')[0];
+      const prod = L.produit(db, r.produit);
+      const v = { prenom, date_visite: 'le ' + L.longDate(r.date), parcours: prod ? prod.nom : '', mes_notes: RS.mesNotes(db, r.id, RS.notes(settings(db))), lien_sondage: `${BASE_URL()}/ressenti/${jeton}`,
+        prochaine_visite: RS.prochaineVisite(db, r, { CL, AC, lienEspace: `${BASE_URL()}/mon-espace`, lienSite: 'https://ankhora.care' }) };
+      const c = C.special(db, 'sondage_ressenti', v);
+      const ok = c && await envoyer(r.courriel, 'sondage_ressenti', c);
+      if (ok) n++;
+      else db.prepare('DELETE FROM ressenti_sondages WHERE reservation_id = ?').run(r.id); // on réessaie au prochain tour
+    }
+    return n;
+  }
+  function pageSondage(s, { err, merci } = {}) {
+    const r = db.prepare('SELECT * FROM reservations WHERE id = ?').get(s.reservation_id) || {};
+    const N = RS.notes(settings(db));
+    const prenom = String(r.nom || '').split(' ')[0];
+    const x = RS.deReservation(db, s.reservation_id);
+    if (merci) {
+      const st = settings(db);
+      const cols = ['arrivee', 'fin', 'apres'].filter((m) => x[m]);
+      const tab = cols.length > 1 ? `<table class="rs-t rs-pub"><thead><tr><th></th>${cols.map((m) => `<th>${esc(m === 'apres' ? 'Aujourd’hui' : RS.MOMENTS[m])}</th>`).join('')}</tr></thead><tbody>${N.map((n, i) => `<tr><th>${esc(n.nom)}</th>${cols.map((m) => `<td>${RS.valeursDe(x[m])[i] ?? '–'}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+      const google = /^https:\/\//.test(st.lien_avis_google || '') ? `<p>Votre avis peut aider d’autres personnes à faire le pas. Si vous en avez envie, laissez-nous un mot sur Google.</p><p><a class="btn btn--line" href="${esc(st.lien_avis_google)}" target="_blank" rel="noopener">Laisser un avis Google</a></p>` : '';
+      return page('Merci', `<div class="card"><h2>Merci${prenom ? ' ' + esc(prenom) : ''} !</h2><p>Vos notes sont bien reçues.${tab ? ' Voici votre ressenti depuis votre visite :' : ''}</p>${tab}
+        ${google}<p><a class="btn" href="/mon-espace">Choisir ma prochaine visite</a></p><p class="muted">Une question ? Appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p></div>`, { hero: { img: photoEtat(null), titre: 'Merci' } });
+    }
+    const v = RS.valeursDe(x.apres);
+    const av = RS.valeursDe(x.arrivee); const fi = RS.valeursDe(x.fin);
+    const rangee = (n, i) => `<fieldset class="rs-q"><legend>${esc(n.nom)}${n.bas ? ' <small>(0 = aucune, 10 = beaucoup)</small>' : ' <small>(0 = très bas, 10 = excellent)</small>'}</legend>${av[i] != null || fi[i] != null ? `<p class="rs-avant">Lors de votre visite : ${[av[i] != null ? av[i] + ' avant' : '', fi[i] != null ? fi[i] + ' après' : ''].filter(Boolean).join(', ')}</p>` : ''}<div class="rs-ch">${Array.from({ length: 11 }, (_, k) => `<label><input type="radio" name="n${i}" value="${k}"${v[i] === k ? ' checked' : ''} required><span>${k}</span></label>`).join('')}</div></fieldset>`;
+    return page('Votre ressenti', `<style>.rs-q{border:0;margin:0 0 18px;padding:0}.rs-q legend{font-weight:600;margin-bottom:8px}.rs-ch{display:flex;flex-wrap:wrap;gap:6px}.rs-ch label{cursor:pointer}.rs-ch input{position:absolute;opacity:0}.rs-ch span{display:inline-block;min-width:38px;text-align:center;padding:9px 0;border:1px solid #D9CDBB;border-radius:10px;background:#fff}.rs-ch input:checked+span{background:#1A1714;color:#fff;border-color:#1A1714}.rs-ch input:focus-visible+span{outline:2px solid #C57B4E}.rs-avant{margin:0 0 8px;color:#7A716A;font-size:14px}</style>
+      <form method="post" class="card"><h2>Bonjour${prenom ? ' ' + esc(prenom) : ''},</h2><p>Comment vous sentez-vous aujourd’hui, 3 jours après votre visite${r.date ? ' du ' + esc(L.longDate(r.date)) : ''} ? Une note de 0 à 10 pour chacune, à comparer avec celles de votre journée.</p>
+      ${err ? `<p class="err">${esc(err)}</p>` : ''}${N.map(rangee).join('')}
+      <label>Un mot sur votre journée ? (facultatif)</label><textarea name="commentaire" rows="4" maxlength="2000">${esc((x.apres && x.apres.commentaire) || '')}</textarea>
+      <p><button class="btn">Envoyer mes notes</button></p><p class="muted">Seule l’équipe d’Ankhora voit vos notes. Pour ne plus être sondée et effacer vos notes, écrivez à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a>.</p></form>`, { hero: { img: photoEtat(null), titre: 'Votre ressenti' } });
+  }
+  function blocRessentiFiche(k, moi) {
+    if (!moi || moi.role === 'soutien') return '';
+    const c = RS.consentement(db, k);
+    const N = RS.notes(settings(db));
+    const vis = RS.deCliente(db, k);
+    const etat = !c ? 'Pas encore demandé : on le demande à l’accueil, dans sa carte de la Journée.' : c.statut === 'oui' ? `A accepté le ${esc(heureLocale(c.quand))}${c.qui ? ' (noté par ' + esc(c.qui) + ')' : ''}.` : `A refusé ou retiré son accord le ${esc(heureLocale(c.quand))}.`;
+    // Ses moyennes, toutes visites confondues
+    const moy = {};
+    for (const m of ['arrivee', 'fin', 'apres']) moy[m] = N.map((n, i) => { const v = vis.map((x) => RS.valeursDe(x[m])[i]).filter((y) => y != null); return v.length ? Math.round((v.reduce((t, y) => t + y, 0) / v.length) * 10) / 10 : null; });
+    const fx = { arrivee: { n1: moy.arrivee[0], n2: moy.arrivee[1], n3: moy.arrivee[2], n4: moy.arrivee[3] }, fin: { n1: moy.fin[0], n2: moy.fin[1], n3: moy.fin[2], n4: moy.fin[3] }, apres: { n1: moy.apres[0], n2: moy.apres[1], n3: moy.apres[2], n4: moy.apres[3] } };
+    const fmt = (h) => h.replace(/>(\d+)\.(\d)</g, '>$1,$2<').replace(/>([+-]?\d+)\.(\d)\d*</g, '>$1,$2<');
+    const ligneEtat = (x) => (x.sondage ? (x.sondage.repondu_le ? `courriel du 3e jour envoyé le ${esc(heureLocale(x.sondage.envoye_le))}, répondu le ${esc(heureLocale(x.sondage.repondu_le))}` : `courriel du 3e jour envoyé le ${esc(heureLocale(x.sondage.envoye_le))}, pas encore de réponse`) : 'courriel du 3e jour pas envoyé');
+    const visite = (x) => `<div class="rsf-v"><p class="lbl"><a href="/equipe?date=${esc(x.date)}#ressenti-${x.id}">${esc(L.longDate(x.date))}</a> · ${esc(x.produit_nom || 'Visite')}${x.etat ? ' · ' + esc(x.etat) : ''}</p>${miniRessenti(x, N, undefined, true)}<p class="muted">${ligneEtat(x)}.</p>${x.apres && x.apres.commentaire ? `<p>« ${esc(x.apres.commentaire)} »</p>` : ''}</div>`;
+    return `<style>.rsf .rs-t{border-collapse:collapse;font-size:14px;margin:4px 0 6px;width:auto;min-width:0}.rsf .rs-t th,.rsf .rs-t td{padding:5px 12px;text-align:center;border-bottom:1px solid #ECE4D7;background:transparent}.rsf .rs-t tbody th{text-align:left;font-weight:400}.rsf .rs-t thead th{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#7A716A;font-weight:600}.rs-mieux{color:#3F7D63}.rs-moins{color:#A5532E}.rsf{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}.rsf-v{background:#fff;border:1px solid #D9CDBB;border-radius:12px;padding:12px 14px}.rsf-v .lbl{margin:0 0 4px}.rsf-v p{margin:4px 0}</style>
+      <h2>Ressenti de 0 à 10</h2><p class="muted">${etat} Les notes se prennent dans sa carte de la Journée.</p>
+      ${vis.length ? `<div class="rsf">${vis.length > 1 ? `<div class="rsf-v"><p class="lbl">Ses moyennes · ${vis.length} visites</p>${fmt(miniRessenti(fx, N, undefined, true))}</div>` : ''}${vis.map(visite).join('')}</div>` : ''}
+      ${c && c.statut === 'oui' ? `<details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Elle retire son accord</summary><form method="post" action="/equipe/ressenti/accord" style="margin-top:8px"><input type="hidden" name="k" value="${esc(k)}"><input type="hidden" name="statut" value="non"><input type="hidden" name="retour" value="/equipe/clients/fiche?k=${encodeURIComponent(k)}">
+        <label><input type="checkbox" name="confirme" value="1" required> Ses notes seront effacées et elle ne recevra plus le sondage.</label> <button class="btn btn--line btn--sm">Retirer son accord</button></form></details>` : ''}`;
+  }
+  function blocRessentiIndicateurs(du, au) {
+    const N = RS.notes(settings(db));
+    const x = RS.synthese(db, du, au);
+    const f = (o) => (o ? (Math.round(o.moyenne * 10) / 10).toLocaleString('fr-CA') : '–');
+    const ecart = (a, b, bas) => {
+      if (!a || !b) return '–';
+      const d = Math.round((b.moyenne - a.moyenne) * 10) / 10;
+      const mieux = bas ? d < 0 : d > 0;
+      return `<b style="color:${d === 0 ? 'inherit' : mieux ? '#7FB3A0' : '#E0A58A'}">${d > 0 ? '+' : ''}${d.toLocaleString('fr-CA')}</b>`;
+    };
+    return `<section>
+        <h2 class="serif">Ressenti des clientes, sans nom</h2>
+        <p class="sub">Moyenne des notes de 0 à 10 des visites de la période, seulement pour les personnes qui ont accepté. ${x.personnes} personne${x.personnes > 1 ? 's' : ''}, ${x.visites} visite${x.visites > 1 ? 's' : ''}. Pour la tension, une baisse est une bonne nouvelle.</p>
+        ${!x.moyennes ? `<p class="msg">Il faut au moins ${RS.MIN_GROUPE} personnes pour montrer une moyenne, pour que personne ne puisse être reconnu.</p>` : `<div class="tw"><table><thead><tr><th>Note</th><th>À l’arrivée</th><th>À la fin</th><th>3 jours après</th><th>Fin − arrivée</th><th>3 jours − arrivée</th></tr></thead><tbody>
+          ${N.map((n, i) => { const o = x.moyennes[i]; return `<tr><td>${esc(n.nom)}</td><td>${f(o.arrivee)}</td><td>${f(o.fin)}</td><td>${f(o.apres)}</td><td>${ecart(o.arrivee, o.fin, n.bas)}</td><td>${ecart(o.arrivee, o.apres, n.bas)}</td></tr>`; }).join('')}
+        </tbody></table></div>`}
+      </section>`;
+  }
   function pageJournee(date, msg, err, moi) {
     const j = L.journee(db, date);
     const s = settings(db);
@@ -1635,6 +1768,7 @@ function createApp(db) {
         `<li id="soins-${r.id}"><span>Soins</span><div>${sos.length ? sos.map((so) => ligneSoinFiche(so, thJ, date)).join('') : '<span class="muted">Aucun soin réservé.</span>'}
           ${formAjoutSoin(date, 'journee', [], thJ, `<input type="hidden" name="reservation_id" value="${r.id}">`, { client: r.nom, cle: 'f' + r.id, bouton: '+ Ajouter un soin pour ' + String(r.nom).split(' ')[0] })}</div></li>`,
         achat ? `<li><span>Achat</span><div>${esc(achat)}</div></li>` : '',
+        moi && moi.role !== 'soutien' ? blocRessenti(r, date) : '',
       ].filter(Boolean).join('');
       return `<article class="jc">
         <div class="jc-qui">
@@ -1760,6 +1894,10 @@ function createApp(db) {
       @media print{.jmod{display:none!important}}
       .jb{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:48px;padding:6px 10px;margin:0;border:1px solid var(--copper);border-radius:999px;background:transparent;color:var(--linen);font:600 11px/1.25 'Source Sans 3',Arial,sans-serif;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}
       .jr a.jb{color:var(--linen)}
+      .rs-t{border-collapse:collapse;font-size:13px;margin:0 0 8px}.rs-t th,.rs-t td{padding:4px 10px;text-align:center;border-bottom:1px solid var(--ligne);background:transparent}.rs-t thead th{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--stone);font-weight:600}.rs-t tbody th{text-align:left;font-weight:400;white-space:nowrap;color:var(--sand)}.rs-mieux{color:#7FB3A0}.rs-moins{color:#E0A58A}
+      .rs-txt{font-size:13px;line-height:1.45;margin:0 0 8px;color:var(--sand)}.rs-dit{margin:0 0 8px;font-size:13px}.rs-dit summary{cursor:pointer;color:var(--ember);list-style:none}.rs-dit summary::-webkit-details-marker{display:none}.rs-dit p{margin:6px 0 0;color:var(--sand);line-height:1.5}
+      .rs-dlg{background:var(--basalt);color:var(--linen);border:1px solid var(--ligne);border-top:4px solid var(--ember);border-radius:14px;max-width:560px;width:calc(100% - 32px);padding:22px 22px 18px}.rs-dlg::backdrop{background:rgba(26,23,20,.82)}.jact.rs-2{grid-template-columns:repeat(2,minmax(0,1fr))}.jact.rs-2 .btn{margin:0;width:100%;min-height:40px;display:flex;align-items:center;justify-content:center;text-align:center}.rs-dlg h2{margin:0 0 12px}
+      .rs-q{border:0;margin:0 0 14px;padding:0}.rs-q legend{font-weight:600;margin-bottom:6px}.rs-q small{font-weight:400;color:var(--stone)}.rs-ch{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:4px}.rs-ch input{position:absolute;opacity:0;width:1px;height:1px}.rs-ch span{display:block;text-align:center;padding:9px 0;border:1px solid var(--copper);border-radius:999px;font-size:13px;cursor:pointer}.rs-ch input:checked+span{background:var(--ember);border-color:var(--ember);color:var(--carbon);font-weight:600}.rs-ch input:focus-visible+span{outline:2px solid var(--linen)}
       .jb:hover{background:var(--ember);border-color:var(--ember);color:var(--carbon)}.jr a.jb:hover{color:var(--carbon)}
       .jb--off{border-color:#4A413B;color:var(--stone);cursor:default}.jb--off:hover{background:transparent;color:var(--stone);border-color:#4A413B}
       .jvide{background:var(--basalt);border:1px dashed #4A413B;border-radius:14px;padding:22px;color:var(--sand);margin-top:16px}
@@ -2120,6 +2258,10 @@ ${selPlage(r.plage)}
         ${produits.map((p, i) => `<tr><td><input name="p_nom${i}" value="${esc(p.nom)}"><input type="hidden" name="p_h${i}" value="${esc(p.handle)}"><br><span class="muted">${esc(p.handle)}</span></td>
           <td><input type="checkbox" name="p_place${i}" value="1" ${p.compte_place ? 'checked' : ''}></td><td><input type="checkbox" name="p_nuit${i}" value="1" ${p.nuit ? 'checked' : ''}></td></tr>`).join('')}
         </table>
+        <h2 style="margin-top:24px">Ressenti de 0 à 10</h2><p class="muted">Les 4 notes demandées à l’arrivée, à la fin et 3 jours après. Changer un nom garde les notes déjà prises. Cochez « plus bas, c’est mieux » pour une note comme la tension.</p>
+        <input type="hidden" name="ressenti_ok" value="1">
+        <div class="row2">${RS.notes(s).map((n, i) => `<div><label>Note ${i + 1}</label><input name="ressenti_nom_${i}" value="${esc(n.nom)}" maxlength="40"><label style="font-weight:400"><input type="checkbox" name="ressenti_bas_${i}" value="1" ${n.bas ? 'checked' : ''}> plus bas, c’est mieux</label></div>`).join('')}</div>
+        <label>Lien pour laisser un avis Google (montré à tout le monde après le sondage, quelles que soient ses notes)</label><input name="lien_avis_google" value="${esc(s.lien_avis_google || '')}" placeholder="https://g.page/r/…/review">
         <button class="btn">Enregistrer</button>
       </form>`, { equipe: true });
   }
@@ -2181,6 +2323,13 @@ ${selPlage(r.plage)}
     if (R.MOMENTS.some((m) => f['menu_' + m.k] !== undefined))
       setSetting(db, 'menu', Object.fromEntries(R.MOMENTS.map((m) => [m.k, String(f['menu_' + m.k] || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean)])));
     setSetting(db, 'jours_ouverts', [0, 1, 2, 3, 4, 5, 6].filter((i) => f['jour' + i]));
+    // V9.1 : les 4 notes du ressenti et le lien d'avis Google
+    if (f.ressenti_ok) {
+      const av = RS.notes(s);
+      setSetting(db, 'ressenti_notes', av.map((n, i) => ({ nom: String(f['ressenti_nom_' + i] || '').trim().slice(0, 40) || n.nom, bas: Boolean(f['ressenti_bas_' + i]) })));
+      const g = String(f.lien_avis_google || '').trim();
+      setSetting(db, 'lien_avis_google', /^https:\/\/[^\s"<>]+$/.test(g) ? g : '');
+    }
     setSetting(db, 'encadrement', s.encadrement.map((r, i) => ({ max: int(f['enc_max' + i], r.max), accueil: int(f['enc_acc' + i], r.accueil), plancher: int(f['enc_pla' + i], r.plancher) })));
     for (const e of L.espaces(db, true)) {
       const nom = (f['esp_nom' + e.id] || '').trim();
@@ -2480,7 +2629,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           <td>${g.achats}</td><td>${g.visites}</td><td>${esc(g.derniere || '—')}</td><td>${g.compte ? '<span class="pill pill--e">Compte créé</span>' : '<span class="muted">—</span>'}</td></tr>`).join('')}
       </tbody></table></div>${rows.length > liste.length ? `<p class="muted">Les 200 plus récentes sont affichées. Cherchez un nom pour trouver les autres.</p>` : ''}` : '<p class="muted">Aucune cliente trouvée.</p>'}`, { equipe: true });
   }
-  function pageFicheClient(k, ok, err) {
+  function pageFicheClient(k, ok, err, moi) {
     const d = CL.dossier(db, k, AC);
     if (!d.achats.length && !d.aVenir.length && !d.passees.length) return page('Cliente', '<h1>Cliente introuvable</h1><p><a href="/equipe/clients">← Clients</a></p>', { equipe: true });
     const compte = d.courriel ? CL.parCourriel(db, d.courriel) : null;
@@ -2518,6 +2667,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
       ${d.aVenir.length || d.passees.length ? `<div class="tscroll"><table><thead><tr><th>Date</th><th>Parcours</th><th>Personnes</th><th>Statut</th></tr></thead><tbody>
         ${[...d.aVenir, ...d.passees].map((v) => `<tr><td><a href="/equipe?date=${v.date}">${esc(v.date)}</a></td><td>${esc(v.produit_nom || v.produit)}${v.etat ? `<br><span class="muted">${esc(v.etat)}</span>` : ''}</td><td>${v.personnes || 1}</td><td>${v.statut === 'confirmee' ? (v.date >= L.today() ? 'À venir' : 'Venue') : v.statut === 'absent' ? 'Absence' : 'Annulée'}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">Aucune visite.</p>'}
+      ${blocRessentiFiche(k, moi)}
       ${d.soins.length ? `<h2>Soins de bio-optimisation</h2><div class="card">${d.soins.map((s) => `<p><a href="/equipe?date=${esc(s.date)}">${esc(s.date)}</a> · ${esc(s.type)} ${s.duree} min${s.therapeute ? ' · ' + esc(s.therapeute) : ''}${s.statut === 'attente' ? ' · en attente d’une nouvelle date' : s.statut === 'absent' ? ' · absente' : ''}</p>`).join('')}</div>` : ''}`, { equipe: true });
   }
   // ---------- V6.6 : envoyer un courriel à une cliente, depuis sa fiche ----------
@@ -2729,6 +2879,7 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
   // ---------- Routeur ----------
 
   handler.synchroniser = synchroniser;
+  handler.envoyerSondages = envoyerSondages;
   return handler;
   async function handler(req, res) {
     const url = new URL(req.url, 'http://x');
@@ -2856,6 +3007,18 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
         }
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(csv(out));
+      }
+      // V9.1 : sondage du 3e jour (lien personnel, 14 jours)
+      if (p.startsWith('/ressenti/')) {
+        const s = RS.parJeton(db, p.slice(10));
+        if (!s) return send(res, 410, page('Votre ressenti', `<div class="card"><h2>Ce lien ne fonctionne plus.</h2><p>Vous voulez nous dire comment vous allez ? Écrivez-nous à <a href="mailto:hello@ankhora.care">hello@ankhora.care</a> ou appelez-nous au <a href="tel:+14503240369">${PHONE}</a>.</p></div>`));
+        if (req.method === 'POST') {
+          const f = await body(req);
+          try { RS.repondre(db, s, [0, 1, 2, 3].map((i) => f['n' + i]), f.commentaire); }
+          catch (e) { return send(res, 400, pageSondage(s, { err: e.message })); }
+          return send(res, 200, pageSondage(s, { merci: true }));
+        }
+        return send(res, 200, pageSondage(s));
       }
       // V9.0 : lien de l'offre fidélité. Il mène au paiement avec le code tant qu'il est actif ; après, il s'éteint.
       if (p.startsWith('/offre/')) {
@@ -3661,7 +3824,28 @@ document.querySelectorAll('[data-partager]').forEach(function(b){if(!navigator.s
           }
           return redirect(res, '/equipe/offre-fidelite?ok=' + encodeURIComponent('Offre retirée : le lien ne fonctionne plus.'));
         }
-        if (p === '/equipe/clients/fiche') return send(res, 200, pageFicheClient(String(url.searchParams.get('k') || ''), url.searchParams.get('ok'), url.searchParams.get('err')));
+        if (p === '/equipe/ressenti/accord' && req.method === 'POST') {
+          const f = await body(req);
+          const r = f.reservation_id ? db.prepare('SELECT * FROM reservations WHERE id = ?').get(Number(f.reservation_id)) : null;
+          const k = r ? CL.cle(r) : String(f.k || '');
+          const retour = /^\/equipe[\w/?=&#%.:-]*$/.test(f.retour || '') ? f.retour : '/equipe';
+          if (!k) return redirect(res, retour);
+          if (f.statut === 'non' && !r && !f.confirme) return redirect(res, retour);
+          RS.consentir(db, k, f.statut, { comment: 'verbal', qui: moi.nom });
+          return redirect(res, retour);
+        }
+        if (p === '/equipe/ressenti' && req.method === 'POST') {
+          const f = await body(req);
+          const r = db.prepare('SELECT * FROM reservations WHERE id = ?').get(Number(f.reservation_id));
+          const retour = /^\/equipe[\w/?=&#%.:-]*$/.test(f.retour || '') ? f.retour : '/equipe';
+          if (!r || !['arrivee', 'fin'].includes(f.moment)) return redirect(res, retour);
+          // « Elle accepte » ouvre la fenêtre : l'accord et ses notes d'arrivée s'enregistrent ensemble
+          if (f.accord === 'oui') RS.consentir(db, CL.cle(r), 'oui', { comment: 'verbal', qui: moi.nom });
+          try { RS.enregistrer(db, { reservation_id: r.id, cle: CL.cle(r), moment: f.moment, valeurs: [0, 1, 2, 3].map((i) => f['n' + i]), qui: moi.nom }); }
+          catch (e) { return send(res, 400, pageJournee(r.date, null, e.message, moi)); }
+          return redirect(res, retour);
+        }
+        if (p === '/equipe/clients/fiche') return send(res, 200, pageFicheClient(String(url.searchParams.get('k') || ''), url.searchParams.get('ok'), url.searchParams.get('err'), moi));
         if (p === '/equipe/clients/voir') return send(res, 200, pageApercuClient(String(url.searchParams.get('k') || '')));
         if (p === '/equipe/clients/courriel') {
           const f = req.method === 'POST' ? await body(req) : Object.fromEntries(url.searchParams);
